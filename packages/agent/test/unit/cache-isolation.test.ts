@@ -90,6 +90,51 @@ it.each(["private-200", "private-304", "shared-304"] as const)(
   }
 );
 
+it.each([
+  { initial: "", updated: "*", hitsExpected: 3 },
+  { initial: "Accept", updated: "X-Tenant", hitsExpected: 3 },
+  { initial: "Accept, Content-Type", updated: "content-type, ACCEPT", hitsExpected: 2 }
+])(
+  "handles Vary $initial -> $updated across inspection, offerings, and schemas",
+  async (scenario) => {
+    const hits = new Map<string, number>();
+    const transport = mockTransport((url, init) => {
+      const count = (hits.get(url.href) ?? 0) + 1;
+      hits.set(url.href, count);
+      const conditional = new Headers(init?.headers).get("if-none-match");
+      if (count === 2) {
+        expect(conditional).toBe('"v1"');
+        return new Response(null, {
+          status: 304,
+          headers: { "cache-control": "max-age=600", etag: '"v1"', vary: scenario.updated }
+        });
+      }
+      expect(conditional).toBeNull();
+      const schemaRead = url.href === schemaUrl;
+      const body = schemaRead
+        ? schema
+        : url.pathname === "/.well-known/odp"
+          ? service
+          : { id: "sample", name: "Sample", odp_version: "1.0", schema: { url: schemaUrl } };
+      return Response.json(body, {
+        headers: {
+          "content-type": schemaRead ? "application/schema+json" : "application/odp+json",
+          "cache-control": "max-age=0",
+          etag: '"v1"',
+          ...(scenario.initial === "" ? {} : { vary: scenario.initial })
+        }
+      });
+    });
+    vi.mocked(createDefaultTransport).mockReturnValue(transport);
+    const cache = createInMemoryOdpCache();
+    for (let index = 0; index < 3; index += 1) {
+      const client = createOdpServiceClient({ serviceUrl: origin, cache });
+      expect(await client.getOffering("sample")).toMatchObject({ attribute_schema: schema });
+    }
+    expect([...hits.values()]).toEqual(Array(3).fill(scenario.hitsExpected));
+  }
+);
+
 it("does not let an injected inspector use or replace the anonymous Service Document", async () => {
   const publicTransport = mockTransport(() => odp(service));
   const custom = mockTransport(() => odp({ ...service, name: "Private" }));

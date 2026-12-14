@@ -10,6 +10,7 @@ import type { OdpCache, OdpCacheRecord, OdpCacheResourceClass } from "./cache.js
 import {
   cacheKey,
   isPrivateSharedResponse,
+  retainsVary,
   transportIdentity,
   type CacheContext
 } from "./cache-identity.js";
@@ -246,6 +247,7 @@ async function requestUncoalesced(
     };
     if (
       result.policy.storable() &&
+      retainsVary(policy.responseHeaders()["vary"], response.headers) &&
       !isPrivateSharedResponse(cacheContext.cachePartition, response.headers)
     )
       await cache.set(revalidated);

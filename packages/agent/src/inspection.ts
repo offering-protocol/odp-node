@@ -11,7 +11,12 @@ import {
 } from "@offering-protocol/core";
 
 import type { OdpCache, OdpCacheRecord } from "./cache.js";
-import { cacheKey, isPrivateSharedResponse, transportIdentity } from "./cache-identity.js";
+import {
+  cacheKey,
+  isPrivateSharedResponse,
+  retainsVary,
+  transportIdentity
+} from "./cache-identity.js";
 import { createDefaultTransport, DestinationPolicyError } from "./network.js";
 import type { OdpTransport } from "./transport.js";
 
@@ -226,6 +231,7 @@ async function fetchInspection(
       options.cache,
       record,
       revalidated.policy.storable() &&
+        retainsVary(cachePolicy.responseHeaders()["vary"], response.response.headers) &&
         !isPrivateSharedResponse(options.cachePartition, response.response.headers)
     );
     return inspectionFrom(
