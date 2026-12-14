@@ -7,6 +7,7 @@ import addFormatsModule from "ajv-formats";
 import { resolveResourceReference } from "@offering-protocol/core";
 
 import type { OdpCache } from "./cache.js";
+import type { CacheContext } from "./cache-identity.js";
 import { requestSupportingJson, type OdpTransport } from "./transport.js";
 
 const DIALECT = "https://json-schema.org/draft/2020-12/schema";
@@ -31,11 +32,11 @@ const MAXIMUM_PATTERN_LENGTH = 1_000;
 
 export type JsonSchema = Record<string, unknown>;
 
-export interface SchemaResolutionOptions {
+export interface SchemaResolutionOptions extends CacheContext {
   url: URL;
   transport: OdpTransport;
   cache?: OdpCache;
-  cachePartition?: string;
+  resourceClass?: "attribute-schema" | "action-request-schema";
   signal?: AbortSignal;
 }
 
@@ -161,10 +162,9 @@ export async function resolveSchema(options: SchemaResolutionOptions): Promise<R
       transport: options.transport,
       url,
       ...(options.cache === undefined ? {} : { cache: options.cache }),
-      // SEC-17: supporting resources are fetched anonymously, so they share one cache partition
-      // regardless of the caller's authentication context.
-      cachePartition: options.cachePartition ?? "anonymous",
-      resourceClass: "attribute-schema",
+      ...(options.cachePartition === undefined ? {} : { cachePartition: options.cachePartition }),
+      allowLocalNetwork: options.allowLocalNetwork ?? false,
+      resourceClass: options.resourceClass ?? "attribute-schema",
       fallbackTtlMs: 86_400_000,
       accept: "application/schema+json",
       mediaTypes: ["application/schema+json"],

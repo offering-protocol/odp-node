@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createInMemoryOdpCache, type OdpCache, type OdpCacheRecord } from "../../src/cache.js";
+import { cacheKey } from "../../src/cache-identity.js";
 import { inspectService, OdpInspectionError } from "../../src/inspection.js";
 import { DestinationPolicyError } from "../../src/network.js";
 import type { OdpTransport } from "../../src/transport.js";
@@ -344,7 +345,12 @@ describe("Service Document failures", () => {
 
 /** The single record the in-memory cache is holding for the Service Document. */
 async function findRecord(cache: OdpCache): Promise<OdpCacheRecord> {
-  const key = ["public", "https://example.com/.well-known/odp", ""].join("\u0000");
+  const key = cacheKey(
+    { cachePartition: "public" },
+    "https://example.com/.well-known/odp",
+    undefined,
+    14_400_000
+  );
   const record = await cache.get("service-document", key);
   if (record === undefined) throw new Error("no cached Service Document");
   return record;

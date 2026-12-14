@@ -31,6 +31,7 @@ import {
   type ServiceInspection
 } from "./inspection.js";
 import { createInMemoryOdpCache, type OdpCache } from "./cache.js";
+import type { CacheContext } from "./cache-identity.js";
 import { resolveOpenApiOperation } from "./openapi.js";
 import {
   normalizeActions,
@@ -209,20 +210,25 @@ export interface OdpServiceClient {
 }
 
 export function createOdpServiceClient(options: OdpServiceClientOptions): OdpServiceClient {
-  const transport = options.transport ?? createDefaultTransport(options.allowLocalNetwork);
-  const inspectionTransport = options.inspectionTransport ?? transport;
+  const allowLocalNetwork = options.allowLocalNetwork ?? false;
+  const transport = options.transport ?? createDefaultTransport(allowLocalNetwork);
+  const inspectionTransport = options.inspectionTransport ?? options.transport;
   const supportingTransport =
-    options.supportingTransport ?? createDefaultTransport(options.allowLocalNetwork);
+    options.supportingTransport ?? createDefaultTransport(allowLocalNetwork);
   const cache = options.cache ?? createInMemoryOdpCache();
   if (options.cachePartition !== undefined && options.cachePartition.length === 0)
     throw new RangeError("cachePartition must not be empty");
   const catalogCache =
     options.transport === undefined || options.cachePartition !== undefined ? cache : undefined;
-  const cachePartition = options.cachePartition ?? "public";
-  // When the shared cache is disabled — a caller-supplied transport with no declared partition,
-  // whose authentication context this client cannot know — the Service Document still gets a cache,
-  // but a private one, so it is reused without ever being visible to another client (CCH-05).
-  const inspectionCache = catalogCache ?? createInMemoryOdpCache();
+  const cachePartition = options.cachePartition;
+  const cacheContext: CacheContext = {
+    allowLocalNetwork,
+    ...(cachePartition === undefined ? {} : { cachePartition })
+  };
+  const isolatedInspection = inspectionTransport !== undefined && cachePartition === undefined;
+  const inspectionCache = isolatedInspection ? createInMemoryOdpCache() : cache;
+  const inspectionPartition = isolatedInspection ? "client" : cachePartition;
+  const supportingCache = options.supportingTransport === undefined ? cache : undefined;
   const fallbacks = {
     serviceDocumentMs: options.cacheFallbacks?.serviceDocumentMs ?? 14_400_000,
     collectionMs: options.cacheFallbacks?.collectionMs ?? 3_600_000,
@@ -242,15 +248,13 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   };
   let inspectionFlight: Promise<ServiceInspection> | undefined;
   const inspect = (signal?: AbortSignal): Promise<ServiceInspection> => {
-    // The Service Document used to be cached under the unpartitioned `cache` even when the
-    // catalog cache was deliberately disabled, so an authenticated document could be read back by
-    // an anonymous client sharing the cache (CCH-05, CCH-06).
     const base = {
       serviceUrl: options.serviceUrl,
-      fetch: inspectionTransport,
+      ...(inspectionTransport === undefined ? {} : { fetch: inspectionTransport }),
+      allowLocalNetwork,
       ...(options.acceptLanguage === undefined ? {} : { acceptLanguage: options.acceptLanguage }),
       cache: inspectionCache,
-      cachePartition,
+      ...(inspectionPartition === undefined ? {} : { cachePartition: inspectionPartition }),
       fallbackTtlMs: fallbacks.serviceDocumentMs,
       ...(options.maxRedirects === undefined ? {} : { maxRedirects: options.maxRedirects })
     };
@@ -285,7 +289,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
         initialPageSize,
         options.acceptLanguage,
         catalogCache,
-        cachePartition,
+        cacheContext,
         fallbacks,
         body,
         next
@@ -313,7 +317,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
         initialPageSize,
         options.acceptLanguage,
         catalogCache,
-        cachePartition,
+        cacheContext,
         fallbacks,
         collectionId,
         body,
@@ -435,7 +439,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
       requestInit("GET", signal),
       options.acceptLanguage,
       catalogCache,
-      cachePartition,
+      cacheContext,
       "collection",
       fallbacks.collectionMs,
       parseAgentCollection
@@ -487,7 +491,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
         requestInit("GET", signal),
         options.acceptLanguage,
         catalogCache,
-        cachePartition,
+        cacheContext,
         "offering",
         fallbacks.offeringMs,
         parseAgentOffering
@@ -520,7 +524,8 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
         attributeSchema = await resolveSchema({
           url: resolveResourceReference(offering.schema.url, offeringUrl),
           transport: supportingTransport,
-          cache,
+          allowLocalNetwork,
+          ...(supportingCache === undefined ? {} : { cache: supportingCache }),
           ...(signal === undefined ? {} : { signal })
         });
         if (attributes !== undefined && !attributeSchema.validate(attributes)) {
@@ -603,7 +608,9 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
         const resolved = await resolveSchema({
           url: resolveResourceReference(reference.url, url),
           transport: supportingTransport,
-          cache,
+          allowLocalNetwork,
+          ...(supportingCache === undefined ? {} : { cache: supportingCache }),
+          resourceClass: "action-request-schema",
           ...(signal === undefined ? {} : { signal })
         });
         return { action: httpAction, request_schema: resolved.schema };
@@ -613,7 +620,8 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
         url: new URL(action.target.url),
         operationId: action.target.operation_id,
         transport: supportingTransport,
-        cache,
+        allowLocalNetwork,
+        ...(supportingCache === undefined ? {} : { cache: supportingCache }),
         ...(signal === undefined ? {} : { signal })
       });
       return {
@@ -655,8 +663,8 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
             requestInit("GET", pageSignal),
             options.acceptLanguage,
             catalogCache,
-            cachePartition,
-            "search-definition",
+            cacheContext,
+            kind === "filters" ? "filter-definitions" : "sort-definitions",
             fallbacks.searchDefinitionMs,
             parser
           )
@@ -674,7 +682,7 @@ async function* collectionPages<Item>(
   defaultLimit: number,
   acceptLanguage: string | undefined,
   cache: OdpCache | undefined,
-  cachePartition: string,
+  cacheContext: CacheContext,
   fallbacks: Required<OdpCacheFallbacks>,
   body?: CollectionSearchRequest,
   continuation?: string
@@ -716,8 +724,12 @@ async function* collectionPages<Item>(
         init,
         acceptLanguage,
         cache,
-        cachePartition,
-        operation === "search-collections" ? "search" : "collection",
+        cacheContext,
+        continuation !== undefined || count > 0
+          ? "collection-continuation"
+          : operation === "search-collections"
+            ? "collection-search"
+            : "collection-list",
         operation === "search-collections" ? fallbacks.searchMs : fallbacks.collectionMs,
         parseAgentCollectionPage
       )
@@ -748,7 +760,7 @@ async function* offeringPages<Item>(
   defaultLimit: number,
   acceptLanguage: string | undefined,
   cache: OdpCache | undefined,
-  cachePartition: string,
+  cacheContext: CacheContext,
   fallbacks: Required<OdpCacheFallbacks>,
   collectionId?: string,
   body?: OfferingSearchRequest,
@@ -795,8 +807,12 @@ async function* offeringPages<Item>(
         init,
         acceptLanguage,
         cache,
-        cachePartition,
-        operation === "search-offerings" ? "search" : "offering",
+        cacheContext,
+        continuation !== undefined || count > 0
+          ? "offering-continuation"
+          : operation === "search-offerings"
+            ? "offering-search"
+            : "offering-list",
         operation === "search-offerings" ? fallbacks.searchMs : fallbacks.offeringMs,
         parser
       )
