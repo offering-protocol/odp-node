@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import CachePolicy from "http-cache-semantics";
 
 import {
@@ -9,6 +7,12 @@ import {
 } from "@offering-protocol/core";
 
 import type { OdpCache, OdpCacheRecord, OdpCacheResourceClass } from "./cache.js";
+import {
+  cacheKey,
+  isPrivateSharedResponse,
+  transportIdentity,
+  type CacheContext
+} from "./cache-identity.js";
 
 const MEDIA_TYPE = "application/odp+json";
 const MAX_BYTES = 524_288;
@@ -40,12 +44,11 @@ interface Flight {
   validate: ((value: unknown) => unknown) | undefined;
 }
 
-export interface SupportingJsonRequest {
+export interface SupportingJsonRequest extends CacheContext {
   transport: OdpTransport;
   url: URL;
   cache?: OdpCache;
-  cachePartition: string;
-  resourceClass: "attribute-schema" | "openapi";
+  resourceClass: "action-request-schema" | "attribute-schema" | "openapi";
   fallbackTtlMs: number;
   accept: string;
   mediaTypes: string[];
@@ -79,21 +82,26 @@ export async function requestOdpValue(
   init: RequestInit,
   acceptLanguage: string | undefined,
   cache: OdpCache | undefined,
-  cachePartition: string,
+  cacheContext: CacheContext,
   resourceClass: OdpCacheResourceClass,
   fallbackTtlMs: number,
   validate?: (value: unknown) => unknown,
   format: JsonResponseFormat = ODP_FORMAT
 ): Promise<unknown> {
-  const identity = cacheIdentity(url, init, acceptLanguage, cachePartition);
-  if (identity === undefined || cache === undefined || init.signal !== undefined)
+  const identity = cacheIdentity(url, init, acceptLanguage, cacheContext, fallbackTtlMs);
+  if (
+    identity === undefined ||
+    cache === undefined ||
+    cacheContext.cachePartition === undefined ||
+    init.signal !== undefined
+  )
     return requestUncoalesced(
       transport,
       url,
       init,
       acceptLanguage,
       cache,
-      cachePartition,
+      cacheContext,
       resourceClass,
       fallbackTtlMs,
       validate,
@@ -102,7 +110,7 @@ export async function requestOdpValue(
   // The key carries the response format because it decides the media types, byte and depth budgets
   // that the shared fetch is validated against; a caller with a stricter budget must not silently
   // inherit a laxer caller's result.
-  const key = `${resourceClass}\u0000${formatIdentity(format)}\u0000${identity}`;
+  const key = `${transportIdentity(transport)}\u0000${resourceClass}\u0000${formatIdentity(format)}\u0000${identity}`;
   const active = requestFlights.get(cache) ?? new Map<string, Flight>();
   requestFlights.set(cache, active);
   const existing = active.get(key);
@@ -117,7 +125,7 @@ export async function requestOdpValue(
       init,
       acceptLanguage,
       cache,
-      cachePartition,
+      cacheContext,
       resourceClass,
       fallbackTtlMs,
       validate,
@@ -129,7 +137,7 @@ export async function requestOdpValue(
     init,
     acceptLanguage,
     cache,
-    cachePartition,
+    cacheContext,
     resourceClass,
     fallbackTtlMs,
     validate,
@@ -146,7 +154,7 @@ export function requestSupportingJson(options: SupportingJsonRequest): Promise<u
     { method: "GET", ...(options.signal === undefined ? {} : { signal: options.signal }) },
     undefined,
     options.cache,
-    options.cachePartition,
+    options,
     options.resourceClass,
     options.fallbackTtlMs,
     options.validate,
@@ -165,13 +173,13 @@ async function requestUncoalesced(
   init: RequestInit,
   acceptLanguage: string | undefined,
   cache: OdpCache | undefined,
-  cachePartition: string,
+  cacheContext: CacheContext,
   resourceClass: OdpCacheResourceClass,
   fallbackTtlMs: number,
   validate: ((value: unknown) => unknown) | undefined,
   format: JsonResponseFormat = ODP_FORMAT
 ): Promise<unknown> {
-  const key = cacheIdentity(url, init, acceptLanguage, cachePartition);
+  const key = cacheIdentity(url, init, acceptLanguage, cacheContext, fallbackTtlMs);
   if (key === undefined || cache === undefined) {
     const sent = await send(transport, url, init, acceptLanguage, format);
     return validated(await responseJson(sent.response, format), validate);
@@ -224,7 +232,7 @@ async function requestUncoalesced(
         { ...init, headers: headersForFetch(request.headers) },
         acceptLanguage,
         cache,
-        cachePartition,
+        cacheContext,
         resourceClass,
         fallbackTtlMs,
         validate,
@@ -236,7 +244,11 @@ async function requestUncoalesced(
       finalUrl: String(sent.finalUrl),
       policy: result.policy.toObject()
     };
-    if (result.policy.storable()) await cache.set(revalidated);
+    if (
+      result.policy.storable() &&
+      !isPrivateSharedResponse(cacheContext.cachePartition, response.headers)
+    )
+      await cache.set(revalidated);
     else await cache.delete(resourceClass, key);
     try {
       return validated(structuredClone(cached.value), validate);
@@ -248,7 +260,7 @@ async function requestUncoalesced(
         { ...init, headers: headersForFetch(request.headers) },
         acceptLanguage,
         cache,
-        cachePartition,
+        cacheContext,
         resourceClass,
         fallbackTtlMs,
         validate,
@@ -263,7 +275,9 @@ async function requestUncoalesced(
     return value;
   }
   const metadata = request.method === "GET" ? withFallback(received, fallbackTtlMs) : received;
-  const nextPolicy = new CachePolicy(request, metadata, { shared: false });
+  const nextPolicy = new CachePolicy(request, metadata, {
+    shared: cacheContext.cachePartition === undefined
+  });
   const record: OdpCacheRecord = {
     resourceClass,
     key,
@@ -272,7 +286,11 @@ async function requestUncoalesced(
     value,
     policy: nextPolicy.toObject()
   };
-  if (nextPolicy.storable()) await cache.set(record);
+  if (
+    nextPolicy.storable() &&
+    !isPrivateSharedResponse(cacheContext.cachePartition, response.headers)
+  )
+    await cache.set(record);
   else await cache.delete(resourceClass, key);
   return value;
 }
@@ -469,18 +487,16 @@ function cacheIdentity(
   url: URL,
   init: RequestInit,
   acceptLanguage: string | undefined,
-  cachePartition: string
+  cacheContext: CacheContext,
+  fallbackTtlMs: number
 ): string | undefined {
   const method = init.method ?? "GET";
   // Caller headers are part of the identity: an `Authorization` that changes the response must not
   // read a representation stored for a different context (CCH-05, CCH-06, SEC-35).
-  const extra = callerHeaders(init.headers)
-    .map(([name, value]) => `${name}:${value}`)
-    .join("\u0001");
-  const prefix = `${cachePartition}\u0000${method}\u0000${String(url)}\u0000${acceptLanguage ?? ""}\u0000${extra}\u0000`;
-  if (method === "GET") return prefix;
+  const inputs = [method, String(url), acceptLanguage, callerHeaders(init.headers), fallbackTtlMs];
+  if (method === "GET") return cacheKey(cacheContext, ...inputs);
   if (method !== "POST" || typeof init.body !== "string") return undefined;
-  return `${prefix}${createHash("sha256").update(init.body).digest("base64url")}`;
+  return cacheKey(cacheContext, ...inputs, init.body);
 }
 
 function hasExplicitFreshness(response: CachePolicy.HttpResponse): boolean {

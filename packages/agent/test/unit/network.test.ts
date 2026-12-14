@@ -3,6 +3,7 @@ import { gzipSync } from "node:zlib";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { createInMemoryOdpCache } from "../../src/cache.js";
 import { createDefaultTransport } from "../../src/network.js";
 import { inspectService } from "../../src/inspection.js";
 
@@ -57,6 +58,33 @@ describe("default ODP transport", () => {
       new URL(`http://127.0.0.1:${address.port}/`)
     );
     expect(response.status).toBe(200);
+  });
+
+  it("does not reuse an inspection cached with loopback access enabled", async () => {
+    const serviceUrl = await serve((_request, response) => {
+      response.setHeader("content-type", "application/odp+json");
+      response.end(
+        JSON.stringify({
+          odp_version: "1.0",
+          name: "Loopback",
+          description: "Local test catalog",
+          language: "en",
+          localizations: ["en"],
+          operations: [
+            { authentication: "not-required", name: "list-offerings" },
+            { authentication: "not-required", name: "get-offering" }
+          ],
+          http: { endpoint_base: "/odp" }
+        })
+      );
+    });
+    const cache = createInMemoryOdpCache();
+    const permitted = { serviceUrl, cache, allowLocalNetwork: true };
+    expect((await inspectService(permitted)).freshness).toBe("fetched");
+    await expect(inspectService({ serviceUrl, cache })).rejects.toMatchObject({
+      code: "blocked_destination"
+    });
+    expect((await inspectService(permitted)).freshness).toBe("fresh");
   });
 
   it("supports hostname connections that request all resolved addresses", async () => {

@@ -1,11 +1,20 @@
 import type CachePolicy from "http-cache-semantics";
 
 export type OdpCacheResourceClass =
+  | "action-request-schema"
   | "service-document"
   | "collection"
+  | "collection-continuation"
+  | "collection-list"
+  | "collection-search"
+  | "filter-definitions"
   | "offering"
+  | "offering-continuation"
+  | "offering-list"
+  | "offering-search"
   | "search"
   | "search-definition"
+  | "sort-definitions"
   | "attribute-schema"
   | "openapi";
 

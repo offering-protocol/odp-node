@@ -1,6 +1,7 @@
 import { validate } from "@hyperjump/json-schema/openapi-3-1";
 
 import type { OdpCache } from "./cache.js";
+import type { CacheContext } from "./cache-identity.js";
 import { requestSupportingJson, type OdpTransport } from "./transport.js";
 
 const METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
@@ -8,7 +9,7 @@ const METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "tr
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
 
-export interface OpenApiResolutionOptions {
+export interface OpenApiResolutionOptions extends Pick<CacheContext, "allowLocalNetwork"> {
   url: URL;
   operationId: string;
   transport: OdpTransport;
@@ -23,7 +24,7 @@ export async function resolveOpenApiOperation(
     transport: options.transport,
     url: options.url,
     ...(options.cache === undefined ? {} : { cache: options.cache }),
-    cachePartition: "anonymous",
+    allowLocalNetwork: options.allowLocalNetwork ?? false,
     resourceClass: "openapi",
     fallbackTtlMs: 0,
     accept: "application/vnd.oai.openapi+json;version=3.1, application/json;q=0.9",

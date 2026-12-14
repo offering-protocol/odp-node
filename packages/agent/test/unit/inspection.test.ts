@@ -93,17 +93,26 @@ describe("inspectService", () => {
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const cache = createInMemoryOdpCache();
     const fetch = vi.fn(() => Promise.resolve(odpResponse()));
-    await inspectService({ serviceUrl: "https://example.com", acceptLanguage: "en", cache, fetch });
+    const options = { serviceUrl: "https://example.com", cache, cachePartition: "test", fetch };
+    await inspectService({ ...options, acceptLanguage: "en" });
     vi.advanceTimersByTime(3_600_000);
     expect(
       await inspectService({
-        serviceUrl: "https://example.com",
-        acceptLanguage: "en",
-        cache,
-        fetch
+        ...options,
+        acceptLanguage: "en"
       })
     ).toMatchObject({ freshness: "fresh" });
-    await inspectService({ serviceUrl: "https://example.com", acceptLanguage: "ja", cache, fetch });
+    await inspectService({ ...options, acceptLanguage: "ja" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not reuse another Service Document fallback lifetime", async () => {
+    const cache = createInMemoryOdpCache();
+    const fetch = vi.fn(() => Promise.resolve(odpResponse()));
+    const options = { serviceUrl: "https://example.com", cache, cachePartition: "test", fetch };
+    await inspectService({ ...options, fallbackTtlMs: 600_000 });
+    expect((await inspectService({ ...options, fallbackTtlMs: 0 })).freshness).toBe("fetched");
+    expect((await inspectService({ ...options, fallbackTtlMs: 600_000 })).freshness).toBe("fresh");
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -117,9 +126,10 @@ describe("inspectService", () => {
         odpResponse(undefined, { headers: { "cache-control": "max-age=1", etag: '"v1"' } })
       )
       .mockResolvedValueOnce(new Response(null, { status: 304 }));
-    await inspectService({ serviceUrl: "https://example.com", cache, fetch });
+    const options = { serviceUrl: "https://example.com", cache, cachePartition: "test", fetch };
+    await inspectService(options);
     vi.advanceTimersByTime(2_000);
-    const result = await inspectService({ serviceUrl: "https://example.com", cache, fetch });
+    const result = await inspectService(options);
     const [, init] = fetch.mock.calls[1] ?? [];
     expect(new Headers(init?.headers).get("if-none-match")).toBe('"v1"');
     expect(result.freshness).toBe("revalidated");
@@ -130,18 +140,17 @@ describe("inspectService", () => {
     const fetch = vi.fn(() =>
       Promise.resolve(odpResponse(undefined, { headers: { "cache-control": "no-store" } }))
     );
-    await inspectService({ serviceUrl: "https://example.com", cache, fetch });
-    await inspectService({ serviceUrl: "https://example.com", cache, fetch });
+    const options = { serviceUrl: "https://example.com", cache, cachePartition: "test", fetch };
+    await inspectService(options);
+    await inspectService(options);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("coalesces concurrent inspections sharing a cache", async () => {
     const cache = createInMemoryOdpCache();
     const fetch = vi.fn(() => Promise.resolve(odpResponse()));
-    await Promise.all([
-      inspectService({ serviceUrl: "https://example.com", cache, fetch }),
-      inspectService({ serviceUrl: "https://example.com", cache, fetch })
-    ]);
+    const options = { serviceUrl: "https://example.com", cache, cachePartition: "test", fetch };
+    await Promise.all([inspectService(options), inspectService(options)]);
     expect(fetch).toHaveBeenCalledOnce();
   });
 
@@ -187,8 +196,9 @@ describe("inspectService", () => {
       }
     };
     const fetch = vi.fn(() => Promise.resolve(odpResponse()));
-    await inspectService({ serviceUrl: "https://example.com", cache, fetch });
-    await inspectService({ serviceUrl: "https://example.com", cache, fetch });
+    const options = { serviceUrl: "https://example.com", cache, cachePartition: "test", fetch };
+    await inspectService(options);
+    await inspectService(options);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 

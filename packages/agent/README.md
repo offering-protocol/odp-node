@@ -127,9 +127,10 @@ for await (const collection of results.items) {
 
 Applications can inject a fetch-compatible `transport` that handles live AEP, MPP, or x402
 challenges. The client preserves response headers on `OdpRequestError` for that composition.
-Catalog caching is disabled for a custom transport unless `cachePartition` identifies its stable
-access context. Anonymous requests and each authenticated principal must use separate partition
-values. Supporting schemas and OpenAPI documents remain in the anonymous partition.
+Catalog caching is disabled for a custom transport unless the non-secret `cachePartition` value
+identifies its stable access context. A custom inspection transport without a partition uses a
+cache local to its Service client; standalone `inspectService` bypasses the supplied cache in that
+case. The default anonymous cache never retains responses marked `Cache-Control: private`.
 
 Initial search responses are cached only when the Service supplies explicit freshness through
 `Cache-Control` or `Expires`. The cache and request coalescer distinguish the complete search body,
@@ -197,10 +198,9 @@ if (offering.actions?.some(({ id }) => id === "quote")) {
 ```
 
 Attribute Schema and OpenAPI retrieval uses `supportingTransport`, which defaults to anonymous
-`fetch` rather than the catalog `transport`. This keeps payment and enrollment credentials out of
-supporting-document requests. Both transports may share the client's cache; supporting resources
-use an anonymous cache partition. OpenAPI documents are limited to one MiB and 32 JSON nesting
-levels.
+`fetch` rather than the catalog `transport`. A custom supporting transport must not attach
+credentials and does not use the shared cache. The default supporting transport can reuse
+anonymous entries. OpenAPI documents are limited to one MiB and 32 JSON nesting levels.
 
 ## Errors
 

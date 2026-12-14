@@ -1,3 +1,4 @@
+import { cacheKey as deriveCacheKey } from "../../src/cache-identity.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { createInMemoryOdpCache, type OdpCache } from "../../src/cache.js";
@@ -26,7 +27,13 @@ function transportFor(handler: (url: URL, init: RequestInit) => Response): OdpTr
 function odpRequest(
   transport: OdpTransport,
   init: RequestInit = { method: "GET" },
-  overrides: { cache?: OdpCache; partition?: string; ttl?: number; language?: string } = {}
+  overrides: {
+    allowLocalNetwork?: boolean;
+    cache?: OdpCache;
+    partition?: string;
+    ttl?: number;
+    language?: string;
+  } = {}
 ): Promise<unknown> {
   return requestOdpValue(
     transport,
@@ -34,15 +41,25 @@ function odpRequest(
     init,
     overrides.language,
     overrides.cache,
-    overrides.partition ?? "public",
+    {
+      allowLocalNetwork: overrides.allowLocalNetwork ?? false,
+      cachePartition: overrides.partition ?? "public"
+    },
     "offering",
     overrides.ttl ?? 0
   );
 }
 
 /** The cache key `requestOdpValue` derives for the URL and partition the helper above uses. */
-function cacheKey(): string {
-  return ["public", "GET", "https://example.com/odp/offerings", "", "", ""].join("\u0000");
+function cacheKey(fallbackTtlMs = 0): string {
+  return deriveCacheKey(
+    { cachePartition: "public" },
+    "GET",
+    "https://example.com/odp/offerings",
+    undefined,
+    [],
+    fallbackTtlMs
+  );
 }
 
 /** Narrows a cache lookup that the test has just populated. */
@@ -184,7 +201,7 @@ describe("ODP transport redirects", () => {
       { method: "POST", body: "{}" },
       undefined,
       undefined,
-      "public",
+      { cachePartition: "public" },
       "search",
       0
     );
@@ -198,7 +215,7 @@ describe("ODP transport redirects", () => {
       { method: "POST", body: "{}" },
       undefined,
       undefined,
-      "public",
+      { cachePartition: "public" },
       "search",
       0
     );
@@ -221,7 +238,7 @@ describe("ODP transport redirects", () => {
       { method: "POST", body: "{}", signal: controller.signal },
       undefined,
       undefined,
-      "public",
+      { cachePartition: "public" },
       "search",
       0
     );
@@ -305,6 +322,20 @@ describe("ODP transport caching", () => {
     expect(calls).toBe(1);
   });
 
+  it("keeps catalog cache entries separate across destination policies", async () => {
+    const cache = createInMemoryOdpCache();
+    const local = transportFor(() => json({ id: "local" }));
+    const strict = transportFor(() => json({ id: "strict" }));
+    const init = { method: "GET" };
+    const options = { cache, ttl: 60_000 };
+    await expect(odpRequest(local, init, { ...options, allowLocalNetwork: true })).resolves.toEqual(
+      {
+        id: "local"
+      }
+    );
+    await expect(odpRequest(strict, init, options)).resolves.toEqual({ id: "strict" });
+  });
+
   it("honours a bare 304 that carries no validator of its own", async () => {
     const cache = createInMemoryOdpCache();
     let calls = 0;
@@ -359,7 +390,7 @@ describe("ODP transport caching", () => {
     await odpRequest(transport, { method: "GET" }, { cache, ttl: 3_600_000 });
     await odpRequest(transport, { method: "GET" }, { cache, ttl: 3_600_000 });
     expect(calls).toBe(1);
-    const stored = JSON.stringify(await cache.get("offering", cacheKey()));
+    const stored = JSON.stringify(await cache.get("offering", cacheKey(3_600_000)));
     // The appended fallback must not have replaced the directives the response actually sent.
     expect(stored).toContain("no-transform");
     expect(stored).toContain("max-age=3600");
@@ -500,7 +531,7 @@ describe("ODP transport caching", () => {
       { method: "GET" },
       undefined,
       corrupting,
-      "public",
+      { cachePartition: "public" },
       "offering",
       0,
       validate
@@ -512,7 +543,7 @@ describe("ODP transport caching", () => {
         { method: "GET" },
         undefined,
         corrupting,
-        "public",
+        { cachePartition: "public" },
         "offering",
         0,
         validate
@@ -558,7 +589,7 @@ describe("ODP transport request coalescing", () => {
         { method: "GET" },
         undefined,
         cache,
-        "public",
+        { cachePartition: "public" },
         "offering",
         0,
         validate
@@ -616,7 +647,7 @@ describe("ODP transport revalidation repair", () => {
         { method: "GET" },
         undefined,
         drifting,
-        "public",
+        { cachePartition: "public" },
         "offering",
         0,
         validate

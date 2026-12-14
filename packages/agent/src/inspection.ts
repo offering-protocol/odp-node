@@ -11,6 +11,7 @@ import {
 } from "@offering-protocol/core";
 
 import type { OdpCache, OdpCacheRecord } from "./cache.js";
+import { cacheKey, isPrivateSharedResponse, transportIdentity } from "./cache-identity.js";
 import { createDefaultTransport, DestinationPolicyError } from "./network.js";
 import type { OdpTransport } from "./transport.js";
 
@@ -44,6 +45,7 @@ export interface InspectServiceOptions {
   /**
    * Isolates cached Service Documents by authentication context. Two clients reaching one Service
    * with different credentials must not share a cache entry (CCH-05, CCH-06).
+   * Supply a non-secret identifier, not a credential.
    */
   cachePartition?: string;
   fallbackTtlMs?: number;
@@ -76,18 +78,6 @@ export class OdpInspectionError extends Error {
 }
 
 const flights = new WeakMap<OdpCache, Map<string, Promise<ServiceInspection>>>();
-const transportIds = new WeakMap<OdpTransport, string>();
-let nextTransportId = 0;
-
-function transportIdentity(transport: OdpTransport | undefined): string {
-  if (transport === undefined) return "default";
-  const existing = transportIds.get(transport);
-  if (existing !== undefined) return existing;
-  nextTransportId += 1;
-  const assigned = `t${String(nextTransportId)}`;
-  transportIds.set(transport, assigned);
-  return assigned;
-}
 
 /**
  * Two calls share an in-flight inspection only when every input that can change the outcome is
@@ -101,7 +91,8 @@ function flightKey(options: InspectServiceOptions, requestedUrl: URL): string {
     options.cachePartition ?? "",
     transportIdentity(options.fetch),
     String(options.allowLocalNetwork ?? false),
-    String(options.maxRedirects ?? 5)
+    String(options.maxRedirects ?? 5),
+    String(options.fallbackTtlMs ?? DEFAULT_FALLBACK_TTL_MS)
   ].join("\u0000");
 }
 
@@ -121,10 +112,15 @@ function cloneInspection(inspection: ServiceInspection): ServiceInspection {
 }
 
 export async function inspectService(options: InspectServiceOptions): Promise<ServiceInspection> {
+  if (options.cachePartition === "") throw new RangeError("cachePartition must not be empty");
+  if (options.fetch !== undefined && options.cachePartition === undefined) {
+    options = { ...options };
+    delete options.cache;
+  }
   const serviceOrigin = deriveServiceOrigin(options.serviceUrl);
   const requestedUrl = new URL(ODP_WELL_KNOWN_PATH, serviceOrigin);
   const cache = options.cache;
-  if (cache === undefined || options.signal !== undefined)
+  if (cache === undefined || options.cachePartition === undefined || options.signal !== undefined)
     return fetchInspection(options, requestedUrl, serviceOrigin);
 
   const key = flightKey(options, requestedUrl);
@@ -147,7 +143,12 @@ async function fetchInspection(
   serviceOrigin: string
 ): Promise<ServiceInspection> {
   const requestHeaders = requestHeaderRecord(options.acceptLanguage);
-  const key = cacheKey(requestedUrl, options.acceptLanguage, options.cachePartition);
+  const key = cacheKey(
+    options,
+    String(requestedUrl),
+    options.acceptLanguage,
+    options.fallbackTtlMs ?? DEFAULT_FALLBACK_TTL_MS
+  );
   let cached = await options.cache?.get("service-document", key);
   let cachePolicy = cached === undefined ? undefined : restorePolicy(cached);
   if (cached !== undefined && cachePolicy === undefined) {
@@ -221,7 +222,12 @@ async function fetchInspection(
       finalUrl: String(response.finalUrl),
       policy: revalidated.policy.toObject()
     };
-    await persist(options.cache, record, revalidated.policy.storable());
+    await persist(
+      options.cache,
+      record,
+      revalidated.policy.storable() &&
+        !isPrivateSharedResponse(options.cachePartition, response.response.headers)
+    );
     return inspectionFrom(
       cached.value,
       requestedUrl,
@@ -248,7 +254,7 @@ async function fetchInspection(
   const policy = new CachePolicy(
     { url: String(response.finalUrl), method: "GET", headers: requestHeaders },
     policyResponse,
-    { shared: false }
+    { shared: options.cachePartition === undefined }
   );
   const record: OdpCacheRecord<ServiceDocument> = {
     resourceClass: "service-document",
@@ -258,7 +264,11 @@ async function fetchInspection(
     value: document,
     policy: policy.toObject()
   };
-  await persist(options.cache, record, policy.storable());
+  await persist(
+    options.cache,
+    record,
+    policy.storable() && !isPrivateSharedResponse(options.cachePartition, response.response.headers)
+  );
   return inspectionFrom(document, requestedUrl, response.finalUrl, serviceOrigin, "fetched");
 }
 
@@ -360,10 +370,6 @@ function requestHeaderRecord(acceptLanguage?: string): CachePolicy.Headers {
     accept: ODP_MEDIA_TYPE,
     ...(acceptLanguage === undefined ? {} : { "accept-language": acceptLanguage })
   };
-}
-
-function cacheKey(url: URL, acceptLanguage?: string, cachePartition?: string): string {
-  return `${cachePartition ?? "public"}\u0000${String(url)}\u0000${acceptLanguage ?? ""}`;
 }
 
 function headersForFetch(headers: CachePolicy.Headers): Headers {
