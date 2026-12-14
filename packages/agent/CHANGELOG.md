@@ -1,5 +1,19 @@
 # @offering-protocol/agent
 
+## 0.5.0
+
+### Minor Changes
+
+- [#73](https://github.com/offering-protocol/odp-node/pull/73) [`8785865`](https://github.com/offering-protocol/odp-node/commit/87858652ce1d3ef75ff299e6105b0e3228e3a924) Thanks [@nkavian](https://github.com/nkavian)! - Isolate ODP cache entries and pending requests by access context. Anonymous shared caches no longer
+  retain private HTTP responses. Custom inspection transports need an explicit non-secret partition
+  to share cache entries, and custom supporting transports do not use the shared cache. Cache adapters
+  can distinguish list, search, continuation, capability, and action schema responses. Existing cache
+  keys are not reused.
+
+### Patch Changes
+
+- [#75](https://github.com/offering-protocol/odp-node/pull/75) [`98f7fd9`](https://github.com/offering-protocol/odp-node/commit/98f7fd979e6562a0ad1cab3032047ea351c6bdc9) Thanks [@nkavian](https://github.com/nkavian)! - Discard cached ODP responses when revalidation changes the Vary headers or returns Vary: *.
+
 ## 0.4.7
 
 ### Patch Changes
