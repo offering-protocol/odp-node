@@ -29,6 +29,26 @@ export function isPrivateSharedResponse(partition: string | undefined, headers: 
   );
 }
 
+export function retainsVary(cachedVary: string | string[] | undefined, response: Headers): boolean {
+  const updated = response.get("vary");
+  if (updated === null) return true;
+  const previous = varyFields(
+    Array.isArray(cachedVary) ? cachedVary.join(",") : (cachedVary ?? "")
+  );
+  const current = varyFields(updated);
+  if (current.has("*") || current.size !== previous.size) return false;
+  return [...current].every((field) => previous.has(field));
+}
+
+function varyFields(value: string): Set<string> {
+  return new Set(
+    value
+      .split(",")
+      .map((field) => field.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
 export function transportIdentity(transport: OdpTransport | undefined): number {
   if (transport === undefined) return 0;
   const existing = transportIds.get(transport);
