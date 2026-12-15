@@ -1,5 +1,19 @@
 # @offering-protocol/agent
 
+## 0.6.0
+
+### Minor Changes
+
+- [#77](https://github.com/offering-protocol/odp-node/pull/77) [`823a0b7`](https://github.com/offering-protocol/odp-node/commit/823a0b76ac13c8227c0382f05f517f19f0eacca5) Thanks [@nkavian](https://github.com/nkavian)! - Expose per-Service Offering search results with provider refinement counts. Honor shared search
+  freshness and redirect cache restrictions, scope validators to matching GET targets, and repeat
+  stale searches without POST preconditions. Distinguish byte-limit failures and preserve HTTP
+  status when an error body is oversized.
+
+### Patch Changes
+
+- Updated dependencies [[`823a0b7`](https://github.com/offering-protocol/odp-node/commit/823a0b76ac13c8227c0382f05f517f19f0eacca5)]:
+  - @offering-protocol/directory@0.5.0
+
 ## 0.5.0
 
 ### Minor Changes
