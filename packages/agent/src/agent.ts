@@ -5,7 +5,7 @@ import {
   type DirectoryService,
   type DirectoryTransport
 } from "@offering-protocol/directory";
-import type { TerseOffering } from "@offering-protocol/core";
+import type { RefinementGroup, TerseOffering } from "@offering-protocol/core";
 
 import {
   createOdpServiceClient,
@@ -53,7 +53,22 @@ export interface OdpAgent {
   ): AsyncIterable<FederatedDiscoveryEvent>;
 }
 
-export function createOdpAgent(options: OdpAgentOptions = {}): OdpAgent {
+export type ServiceOfferingResult =
+  | {
+      type: "result";
+      service: DirectoryService;
+      items: TerseOffering[];
+      refinements: RefinementGroup[];
+    }
+  | FederatedIssueEvent;
+
+export interface OdpDiscoveryAgent extends OdpAgent {
+  searchOfferingsByService(
+    request?: FederatedOfferingSearchRequest
+  ): AsyncIterable<ServiceOfferingResult>;
+}
+
+export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent {
   const directory = createDirectoryClient({
     ...(options.environment === undefined ? {} : { environment: options.environment }),
     ...(options.directoryTransport === undefined ? {} : { transport: options.directoryTransport })
@@ -64,63 +79,69 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpAgent {
 
   return {
     environment: directory.environment,
-    searchOfferingsAcrossServices(request = {}) {
-      return {
-        async *[Symbol.asyncIterator]() {
-          const maxServices = bounded(request.maxServices ?? 10, "maxServices", 1, 100);
-          const maxOfferings = bounded(
-            request.maxOfferingsPerService ?? 10,
-            "maxOfferingsPerService",
-            1,
-            100
-          );
-          const concurrency = bounded(request.concurrency ?? 4, "concurrency", 1, 16);
-          // Every service search is started eagerly, so a consumer that stops after the first few
-          // events would otherwise leave the rest running with nobody to observe them.
-          const controller = new AbortController();
-          const signal =
-            request.signal === undefined
-              ? controller.signal
-              : AbortSignal.any([request.signal, controller.signal]);
-          try {
-            const services: DirectoryService[] = [];
-            for await (const service of directory.searchServices(request.services, {
-              maxItems: maxServices,
-              signal
-            }).items)
-              services.push(service);
-
-            const schedule = createScheduler(concurrency);
-            // Settling each task as it is created means no scheduled promise can ever reject
-            // without a handler — a consumer `break` used to crash the process with an unhandled
-            // rejection once any in-flight service search failed.
-            const results = services.map((service) =>
-              schedule(() =>
-                searchService(service, request.offerings ?? {}, maxOfferings, signal)
-              ).then(
-                (events) => ({ ok: true, events }) as const,
-                (error: unknown) => ({ ok: false, error }) as const
-              )
-            );
-            for (const result of results) {
-              const settled = await result;
-              if (!settled.ok) throw settled.error;
-              yield* settled.events;
-            }
-          } finally {
-            controller.abort();
-          }
-        }
-      };
+    searchOfferingsByService,
+    async *searchOfferingsAcrossServices(request = {}) {
+      for await (const result of searchOfferingsByService(request)) {
+        if (result.type === "issue") yield result;
+        else
+          for (const offering of result.items)
+            yield { type: "offering", service: result.service, offering };
+      }
     }
   };
+
+  async function* searchOfferingsByService(
+    request: FederatedOfferingSearchRequest = {}
+  ): AsyncGenerator<ServiceOfferingResult> {
+    const maxServices = bounded(request.maxServices ?? 10, "maxServices", 1, 100);
+    const maxOfferings = bounded(
+      request.maxOfferingsPerService ?? 10,
+      "maxOfferingsPerService",
+      1,
+      100
+    );
+    const concurrency = bounded(request.concurrency ?? 4, "concurrency", 1, 16);
+    // Every service search is started eagerly, so a consumer that stops after the first few
+    // events would otherwise leave the rest running with nobody to observe them.
+    const controller = new AbortController();
+    const signal =
+      request.signal === undefined
+        ? controller.signal
+        : AbortSignal.any([request.signal, controller.signal]);
+    try {
+      const services: DirectoryService[] = [];
+      for await (const service of directory.searchServices(request.services, {
+        maxItems: maxServices,
+        signal
+      }).items)
+        services.push(service);
+
+      const schedule = createScheduler(concurrency);
+      // Settling each task as it is created means no scheduled promise can ever reject
+      // without a handler — a consumer `break` used to crash the process with an unhandled
+      // rejection once any in-flight service search failed.
+      const results = services.map((service) =>
+        schedule(() => searchService(service, request.offerings ?? {}, maxOfferings, signal)).then(
+          (value) => ({ ok: true, value }) as const,
+          (error: unknown) => ({ ok: false, error }) as const
+        )
+      );
+      for (const result of results) {
+        const settled = await result;
+        if (!settled.ok) throw settled.error;
+        yield settled.value;
+      }
+    } finally {
+      controller.abort();
+    }
+  }
 
   async function searchService(
     service: DirectoryService,
     request: NonNullable<FederatedOfferingSearchRequest["offerings"]>,
     maxItems: number,
     signal?: AbortSignal
-  ): Promise<FederatedDiscoveryEvent[]> {
+  ): Promise<ServiceOfferingResult> {
     try {
       const client = await createServiceClient(service);
       const options = {
@@ -130,26 +151,28 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpAgent {
         ...(signal === undefined ? {} : { signal })
       };
       const sequence = sequenceFor(client, options);
-      const events: FederatedDiscoveryEvent[] = [];
-      for await (const offering of sequence.items)
-        events.push({ type: "offering", service, offering });
-      return events;
+      const items: TerseOffering[] = [];
+      let refinements: RefinementGroup[] | undefined;
+      for await (const page of sequence.pages) {
+        refinements ??= page.refinements ?? [];
+        items.push(...page.items.slice(0, maxItems - items.length));
+        if (items.length === maxItems) break;
+      }
+      return { type: "result", service, items, refinements: refinements ?? [] };
     } catch (cause) {
       // Only an actual abort ends the traversal. Testing `signal.aborted` alone reported any
       // failure that merely coincided with an abort as an AbortError and discarded its cause.
       if (isAbortError(cause)) throw cause;
       if (signal?.aborted === true)
         throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
-      return [
-        {
-          type: "issue",
-          service,
-          issue: {
-            message: cause instanceof Error ? cause.message : "Service discovery failed",
-            cause
-          }
+      return {
+        type: "issue",
+        service,
+        issue: {
+          message: cause instanceof Error ? cause.message : "Service discovery failed",
+          cause
         }
-      ];
+      };
     }
   }
 }

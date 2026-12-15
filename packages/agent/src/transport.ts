@@ -6,10 +6,12 @@ import {
   type ProblemDetails
 } from "@offering-protocol/core";
 
+import { OdpResponseTooLargeError } from "./network.js";
+import { RedirectChain, mappingFresh, hasExplicitFreshness } from "./redirects.js";
 import type { OdpCache, OdpCacheRecord, OdpCacheResourceClass } from "./cache.js";
 import {
   cacheKey,
-  isPrivateSharedResponse,
+  storageForbidden,
   retainsVary,
   transportIdentity,
   type CacheContext
@@ -200,7 +202,11 @@ async function requestUncoalesced(
     // `Vary` matching and revalidation reflect what is actually sent.
     headers: requestHeaders(format.accept, acceptLanguage, init.body !== undefined, init.headers)
   };
-  if (cached !== undefined && policy?.satisfiesWithoutRevalidation(request) === true) {
+  if (
+    cached !== undefined &&
+    mappingFresh(cached) &&
+    policy?.satisfiesWithoutRevalidation(request) === true
+  ) {
     try {
       return validated(structuredClone(cached.value), validate);
     } catch {
@@ -210,69 +216,72 @@ async function requestUncoalesced(
     }
   }
   const headers = policy?.revalidationHeaders(request) ?? request.headers;
+  const chain = new RedirectChain(cacheContext.cachePartition, cached, () =>
+    cache.delete(resourceClass, key)
+  );
   const sent = await send(
     transport,
     url,
-    { ...init, headers: headersForFetch(headers) },
+    { ...init, headers: headersForFetch(request.headers) },
     acceptLanguage,
-    format
+    format,
+    chain,
+    headersForFetch(headers)
   );
+  const repair = async () => {
+    await cache.delete(resourceClass, key);
+    if (request.method === "POST")
+      throw new Error("ODP search returned an unusable revalidation response");
+    return requestUncoalesced(
+      transport,
+      url,
+      { ...init, headers: headersForFetch(request.headers) },
+      acceptLanguage,
+      cache,
+      cacheContext,
+      resourceClass,
+      fallbackTtlMs,
+      validate,
+      format
+    );
+  };
   const response = sent.response;
   if (response.status === 304) {
-    if (cached === undefined || policy === undefined)
+    if (cached === undefined || policy === undefined || !chain.matches(sent.finalUrl, sent.method))
       throw new Error("ODP response returned 304 without a cached representation");
     const result = policy.revalidatedPolicy({ ...request, headers }, responseMetadata(response));
     // `modified` is always false for a 304, so it says nothing; `matches` is the meaningful field.
     // It is only conclusive when the 304 actually carried a validator — a bare 304 is legitimate
     // and must still be honoured (RFC 9110 only recommends echoing the entity tag).
     if (suppliesValidator(response) && !result.matches) {
-      await cache.delete(resourceClass, key);
-      return requestUncoalesced(
-        transport,
-        url,
-        { ...init, headers: headersForFetch(request.headers) },
-        acceptLanguage,
-        cache,
-        cacheContext,
-        resourceClass,
-        fallbackTtlMs,
-        validate,
-        format
-      );
+      return repair();
     }
     const revalidated: OdpCacheRecord = {
       ...cached,
+      ...chain.metadata(sent.method),
       finalUrl: String(sent.finalUrl),
       policy: result.policy.toObject()
     };
     if (
       result.policy.storable() &&
       retainsVary(policy.responseHeaders()["vary"], response.headers) &&
-      !isPrivateSharedResponse(cacheContext.cachePartition, response.headers)
+      !storageForbidden(cacheContext.cachePartition, response.headers)
     )
       await cache.set(revalidated);
     else await cache.delete(resourceClass, key);
     try {
       return validated(structuredClone(cached.value), validate);
     } catch {
-      await cache.delete(resourceClass, key);
-      return requestUncoalesced(
-        transport,
-        url,
-        { ...init, headers: headersForFetch(request.headers) },
-        acceptLanguage,
-        cache,
-        cacheContext,
-        resourceClass,
-        fallbackTtlMs,
-        validate,
-        format
-      );
+      return repair();
     }
   }
   const value = validated(await responseJson(response, format), validate);
   const received = responseMetadata(response);
-  if (request.method === "POST" && !hasExplicitFreshness(received)) {
+  if (
+    !chain.storable ||
+    (request.method === "POST" &&
+      !hasExplicitFreshness(received.headers, cacheContext.cachePartition === undefined))
+  ) {
     await cache.delete(resourceClass, key);
     return value;
   }
@@ -285,13 +294,11 @@ async function requestUncoalesced(
     key,
     url: String(url),
     finalUrl: String(sent.finalUrl),
+    ...chain.metadata(sent.method),
     value,
     policy: nextPolicy.toObject()
   };
-  if (
-    nextPolicy.storable() &&
-    !isPrivateSharedResponse(cacheContext.cachePartition, response.headers)
-  )
+  if (nextPolicy.storable() && !storageForbidden(cacheContext.cachePartition, response.headers))
     await cache.set(record);
   else await cache.delete(resourceClass, key);
   return value;
@@ -321,18 +328,27 @@ async function send(
   url: URL,
   init: RequestInit,
   acceptLanguage: string | undefined,
-  format: JsonResponseFormat
-): Promise<{ response: Response; finalUrl: URL }> {
+  format: JsonResponseFormat,
+  chain?: RedirectChain,
+  conditional?: Headers
+): Promise<{ response: Response; finalUrl: URL; method: string }> {
   const headers = new Headers(init.headers);
   headers.set("accept", format.accept);
   if (init.body === undefined) headers.delete("content-type");
   else headers.set("content-type", MEDIA_TYPE);
   if (acceptLanguage !== undefined) headers.set("accept-language", acceptLanguage);
   let current = url;
-  let request: RequestInit = { ...init, headers, redirect: "manual" };
+  let request = { ...init, method: init.method ?? "GET", headers, redirect: "manual" as const };
   let response: Response | undefined;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
-    response = await transport(current, request);
+    const hopHeaders = new Headers(request.headers);
+    if (chain?.matches(current, request.method) && conditional !== undefined) {
+      for (const name of ["if-none-match", "if-modified-since"]) {
+        const value = conditional.get(name);
+        if (value !== null) hopHeaders.set(name, value);
+      }
+    }
+    response = await transport(current, { ...request, headers: hopHeaders });
     if (!REDIRECT_STATUSES.has(response.status)) break;
     if (redirects === 5) {
       await discard(response);
@@ -349,6 +365,7 @@ async function send(
       throw new Error("ODP redirect changed origin");
     }
     await discard(response);
+    await chain?.follow(response);
     if (
       response.status === 303 ||
       ((response.status === 301 || response.status === 302) && request.method === "POST")
@@ -385,13 +402,13 @@ async function send(
     } else await discard(response);
     throw new OdpRequestError(response, problem);
   }
-  if (response.status === 304) return { response, finalUrl: current };
+  if (response.status === 304) return { response, finalUrl: current, method: request.method };
   const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (mediaType === undefined || !format.mediaTypes.includes(mediaType)) {
     await discard(response);
     throw new TypeError("ODP response media type is invalid");
   }
-  return { response, finalUrl: current };
+  return { response, finalUrl: current, method: request.method };
 }
 
 /** True when a 304 carried a validator of its own, making a `matches` result conclusive. */
@@ -413,7 +430,7 @@ async function responseJson(response: Response, format: JsonResponseFormat): Pro
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maximum) {
     await discard(response);
-    throw new RangeError("ODP response exceeds its byte limit");
+    throw new OdpResponseTooLargeError(maximum);
   }
   const reader = response.body?.getReader();
   const chunks: Uint8Array[] = [];
@@ -425,7 +442,7 @@ async function responseJson(response: Response, format: JsonResponseFormat): Pro
       length += part.value.byteLength;
       if (length > maximum) {
         await reader.cancel();
-        throw new RangeError("ODP response exceeds its byte limit");
+        throw new OdpResponseTooLargeError(maximum);
       }
       chunks.push(part.value);
     }
@@ -499,15 +516,6 @@ function cacheIdentity(
   if (method === "GET") return cacheKey(cacheContext, ...inputs);
   if (method !== "POST" || typeof init.body !== "string") return undefined;
   return cacheKey(cacheContext, ...inputs, init.body);
-}
-
-function hasExplicitFreshness(response: CachePolicy.HttpResponse): boolean {
-  const control = String(response.headers["cache-control"] ?? "").toLowerCase();
-  const expires = response.headers["expires"];
-  return (
-    /(?:^|,)\s*max-age\s*=\s*(?:"\d+"|\d+)/u.test(control) ||
-    (typeof expires === "string" && Number.isFinite(Date.parse(expires)))
-  );
 }
 
 function requestHeaders(

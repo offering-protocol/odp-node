@@ -833,7 +833,7 @@ describe("directory HTTP layer", () => {
     );
     await expect(
       collect(createDirectoryClient({ transport }).searchServices().pages)
-    ).rejects.toThrow("byte limit");
+    ).rejects.toMatchObject({ code: "response_too_large", limit: 524288 });
   });
 
   it("accepts a response with no body at all", async () => {

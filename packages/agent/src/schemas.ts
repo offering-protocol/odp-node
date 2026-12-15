@@ -6,6 +6,7 @@ import addFormatsModule from "ajv-formats";
 
 import { resolveResourceReference } from "@offering-protocol/core";
 
+import { OdpResponseTooLargeError } from "./network.js";
 import type { OdpCache } from "./cache.js";
 import type { CacheContext } from "./cache-identity.js";
 import { requestSupportingJson, type OdpTransport } from "./transport.js";
@@ -120,11 +121,18 @@ export async function resolveSchema(options: SchemaResolutionOptions): Promise<R
     // Keep the per-document cap under whatever remains of the graph budget so the total can never
     // overshoot by a whole document (ERR-21).
     const remaining = MAXIMUM_GRAPH_BYTES - graphBytes;
-    if (remaining <= 0) throw new RangeError("ODP Attribute Schema graph exceeds its byte limit");
+    if (remaining <= 0)
+      throw new OdpResponseTooLargeError(
+        MAXIMUM_GRAPH_BYTES,
+        "ODP Attribute Schema graph exceeds its byte limit"
+      );
     const schema = requireSchema(await retrieve(url, Math.min(MAXIMUM_DOCUMENT_BYTES, remaining)));
     graphBytes += encodedLength(schema);
     if (graphBytes > MAXIMUM_GRAPH_BYTES)
-      throw new RangeError("ODP Attribute Schema graph exceeds its byte limit");
+      throw new OdpResponseTooLargeError(
+        MAXIMUM_GRAPH_BYTES,
+        "ODP Attribute Schema graph exceeds its byte limit"
+      );
     registerScopes(schema, address, depth);
     return schema;
   }

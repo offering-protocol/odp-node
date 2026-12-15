@@ -11,6 +11,7 @@ import {
 import type { JsonSchema } from "./schemas.js";
 
 export interface OfferingIssue {
+  code?: "response_too_large";
   scope: "attribute_schema" | "attributes" | "action";
   message: string;
   action_id?: string;

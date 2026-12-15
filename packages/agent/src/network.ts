@@ -20,7 +20,21 @@ const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 /** @internal */
 export class DestinationPolicyError extends TypeError {}
 
-export function createDefaultTransport(allowLocalNetwork = false): OdpTransport {
+export class OdpResponseTooLargeError extends RangeError {
+  readonly code = "response_too_large";
+  constructor(
+    readonly limit: number,
+    message = "ODP response exceeds its byte limit"
+  ) {
+    super(message);
+    this.name = "OdpResponseTooLargeError";
+  }
+}
+
+export function createDefaultTransport(
+  allowLocalNetwork = false,
+  maximumBytes = MAX_DECODED_BYTES
+): OdpTransport {
   return async (input, init) => {
     const url = new URL(String(input));
     if (url.username !== "" || url.password !== "")
@@ -71,9 +85,30 @@ export function createDefaultTransport(allowLocalNetwork = false): OdpTransport 
       received.headers.forEach((value, name) => headers.append(name, value));
       // `maxResponseSize` bounds wire bytes, which content-coding can expand without limit. Read the
       // decoded body under an explicit budget instead of buffering whatever it decompresses to.
-      const body = NULL_BODY_STATUSES.has(received.status)
-        ? null
-        : await readBounded(received.body, MAX_DECODED_BYTES);
+      let body: ArrayBuffer | null = null;
+      if (!NULL_BODY_STATUSES.has(received.status)) {
+        const limit = received.ok ? maximumBytes : 16_384;
+        try {
+          if (Number(headers.get("content-length")) > limit) {
+            await received.body?.cancel().catch(() => undefined);
+            throw new OdpResponseTooLargeError(limit);
+          }
+          body = await readBounded(received.body, limit);
+        } catch (error) {
+          if (init?.signal?.aborted) throw error;
+          if (received.ok) {
+            if (
+              error instanceof Error &&
+              error.cause instanceof Error &&
+              "code" in error.cause &&
+              error.cause.code === "UND_ERR_RES_EXCEEDED_MAX_SIZE"
+            )
+              throw new OdpResponseTooLargeError(limit);
+            throw error;
+          }
+          // A failed error-body read must not erase an HTTP status already received.
+        }
+      }
       return new Response(body, {
         headers,
         status: received.status,
@@ -134,7 +169,7 @@ async function readBounded(stream: ByteStream | null, maximum: number): Promise<
       length += chunk.byteLength;
       if (length > maximum) {
         await reader.cancel();
-        throw new RangeError("ODP response exceeds its decoded byte limit");
+        throw new OdpResponseTooLargeError(maximum, "ODP response exceeds its decoded byte limit");
       }
       chunks.push(chunk);
     }

@@ -67,6 +67,20 @@ limits. The directory endpoint remains fixed by the selected production or sandb
 Applications can supply `serviceClient` to configure authentication, payment-capable transport,
 localization, persistent caching, or access-context cache partitions for each discovered Service.
 
+Use `searchOfferingsByService` on the Agent returned by `createOdpAgent` to retain the
+initial page's refinement groups for each Service, including Services with no items. Counts
+describe the full search even when `maxOfferingsPerService` caps the returned items.
+
+```ts
+for await (const result of agent.searchOfferingsByService({
+  offerings: { query: "gpu", refinements: ["region"] },
+  maxOfferingsPerService: 5
+})) {
+  if (result.type === "issue") reportServiceIssue(result.service, result.issue);
+  else useCatalog(result.service, result.items, result.refinements);
+}
+```
+
 ## Inspect a Service
 
 `inspectService` retrieves `/.well-known/odp`, validates the Service Document, and returns the
@@ -135,7 +149,13 @@ case. The default anonymous cache never retains responses marked `Cache-Control:
 Initial search responses are cached only when the Service supplies explicit freshness through
 `Cache-Control` or `Expires`. The cache and request coalescer distinguish the complete search body,
 representation, language, and access context. A search response without explicit freshness is not
-stored; the configurable search fallback does not make it cacheable.
+stored. The configurable search fallback does not make it cacheable. Only shared caches use
+`s-maxage`. A stale POST search starts at the original endpoint without GET validators.
+
+Every redirect must permit storage. Cached results are fresh only while every redirect and the
+target remain fresh. A redirect without explicit freshness requires a new source lookup.
+Validators apply only to a matching GET destination. Persistent cache adapters should preserve
+`finalMethod` and `redirectExpiresAt` with each record.
 
 The `items` and `pages` iterables are independent. Iterating both starts two traversals, allowing
 each consumer to stop without advancing or buffering the other.
@@ -203,6 +223,12 @@ credentials and does not use the shared cache. The default supporting transport 
 anonymous entries. OpenAPI documents are limited to one MiB and 32 JSON nesting levels.
 
 ## Errors
+
+Catalog and supporting document byte limits throw `OdpResponseTooLargeError`, a `RangeError`
+with code `response_too_large` and a byte `limit`. Inspection uses the same code on
+`OdpInspectionError`. Discovery preserves a Service failure in `issue.cause`. Attribute Schema
+and capability failures expose the size code on their scoped issue. An oversized error body
+is discarded while the HTTP status is retained.
 
 `OdpInspectionError` reports an invalid or unavailable Service Document. Catalog HTTP failures use
 `OdpRequestError`, which preserves the response status, headers, and parsed ODP Problem Details when

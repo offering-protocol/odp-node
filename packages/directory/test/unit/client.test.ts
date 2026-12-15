@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
 import { createDirectoryClient } from "../../src/index.js";
@@ -313,6 +314,38 @@ describe("Directory client", () => {
     );
     await expect(
       createDirectoryClient({ transport }).searchServices().pages[Symbol.asyncIterator]().next()
-    ).rejects.toThrow("byte limit");
+    ).rejects.toMatchObject({ code: "response_too_large", limit: 524288 });
   });
 });
+
+it.each([true, false])(
+  "preserves oversized Directory HTTP status over fetch, streamed %s",
+  async (streamed) => {
+    let calls = 0,
+      status = 200;
+    const server = createServer((_req, res) => {
+      calls++;
+      res.writeHead(status, {
+        "content-type": "application/json",
+        ...(streamed ? {} : { "content-length": "524289" })
+      });
+      res.end("x".repeat(524289));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("missing port");
+      const client = createDirectoryClient({
+        transport: (_url, init) => fetch("http://127.0.0.1:" + String(address.port), init)
+      });
+      const read = () => client.searchServices().pages[Symbol.asyncIterator]().next();
+      await expect(read()).rejects.toMatchObject({ code: "response_too_large", limit: 524288 });
+      for (status of [401, 402, 429])
+        await expect(read()).rejects.toMatchObject({ status, code: "HTTP_ERROR" });
+      expect(calls).toBe(4);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+);

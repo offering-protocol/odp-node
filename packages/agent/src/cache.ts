@@ -23,6 +23,9 @@ export interface OdpCacheRecord<Value = unknown> {
   key: string;
   url: string;
   finalUrl: string;
+  finalMethod?: string;
+  /** Earliest redirect expiry in milliseconds since the Unix epoch. */
+  redirectExpiresAt?: number;
   value: Value;
   policy: CachePolicy.CachePolicyObject;
 }
