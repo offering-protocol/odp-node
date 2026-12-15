@@ -22,10 +22,11 @@ export function cacheKey(context: CacheContext, ...inputs: unknown[]): string {
     .digest("base64url");
 }
 
-export function isPrivateSharedResponse(partition: string | undefined, headers: Headers): boolean {
+export function storageForbidden(partition: string | undefined, headers: Headers): boolean {
   return (
-    partition === undefined &&
-    /(?:^|,)\s*private\s*(?:=|,|$)/iu.test(headers.get("cache-control") ?? "")
+    /(?:^|,)\s*no-store\b/iu.test(headers.get("cache-control") ?? "") ||
+    (partition === undefined &&
+      /(?:^|,)\s*private\s*(?:=|,|$)/iu.test(headers.get("cache-control") ?? ""))
   );
 }
 

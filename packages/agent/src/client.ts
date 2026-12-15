@@ -40,7 +40,7 @@ import {
   type ResolvedAction
 } from "./offerings.js";
 import { resolveSchema } from "./schemas.js";
-import { createDefaultTransport } from "./network.js";
+import { createDefaultTransport, OdpResponseTooLargeError } from "./network.js";
 import { requestOdpValue, type OdpTransport } from "./transport.js";
 
 export interface OdpServiceClientOptions extends Omit<
@@ -112,6 +112,10 @@ export interface CollectionSequence<Item> {
   pages: AsyncIterable<PageEnvelope<Item>>;
 }
 
+export interface OfferingSequence<Item> extends CollectionSequence<Item> {
+  pages: AsyncIterable<OfferingPage<Item>>;
+}
+
 export interface OdpServiceClient {
   inspect(): Promise<ServiceInspection>;
   listCollections(
@@ -156,40 +160,40 @@ export interface OdpServiceClient {
   ): Promise<SearchCapabilityCatalog>;
   listOfferings(
     options?: OfferingListOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   listOfferings(
     options: OfferingListOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   listCollectionOfferings(
     collectionId: string,
     options?: OfferingListOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   listCollectionOfferings(
     collectionId: string,
     options: OfferingListOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   searchOfferings(
     options: OfferingSearchOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   searchOfferings(
     options: OfferingSearchOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   continueListOfferings(
     next: string,
     options?: ContinuationOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   continueListOfferings(
     next: string,
     options: ContinuationOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   continueSearchOfferings(
     next: string,
     options?: ContinuationOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   continueSearchOfferings(
     next: string,
     options: ContinuationOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   getOffering(
     id: string,
     options?: OfferingGetOptions & { representation?: "full" }
@@ -211,7 +215,7 @@ export interface OdpServiceClient {
 
 export function createOdpServiceClient(options: OdpServiceClientOptions): OdpServiceClient {
   const allowLocalNetwork = options.allowLocalNetwork ?? false;
-  const transport = options.transport ?? createDefaultTransport(allowLocalNetwork);
+  const transport = options.transport ?? createDefaultTransport(allowLocalNetwork, 524_288);
   const inspectionTransport = options.inspectionTransport ?? options.transport;
   const supportingTransport =
     options.supportingTransport ?? createDefaultTransport(allowLocalNetwork);
@@ -306,7 +310,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     collectionId?: string,
     body?: OfferingSearchRequest,
     next?: string
-  ): CollectionSequence<Item> => {
+  ): OfferingSequence<Item> => {
     const request = withScopedSignal(input, scoped(input.signal));
     const pages = (): AsyncGenerator<OfferingPage<Item>> =>
       offeringPages<Item>(
@@ -331,13 +335,13 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
 
   function listOfferings(
     request?: OfferingListOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   function listOfferings(
     request: OfferingListOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   function listOfferings(
     request: OfferingListOptions = {}
-  ): CollectionSequence<TerseOffering> | CollectionSequence<Offering> {
+  ): OfferingSequence<TerseOffering> | OfferingSequence<Offering> {
     return request.representation === "full"
       ? offeringSequence<Offering>("list-offerings", request)
       : offeringSequence<TerseOffering>("list-offerings", request);
@@ -346,15 +350,15 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   function listCollectionOfferings(
     collectionId: string,
     request?: OfferingListOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   function listCollectionOfferings(
     collectionId: string,
     request: OfferingListOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   function listCollectionOfferings(
     collectionId: string,
     request: OfferingListOptions = {}
-  ): CollectionSequence<TerseOffering> | CollectionSequence<Offering> {
+  ): OfferingSequence<TerseOffering> | OfferingSequence<Offering> {
     return request.representation === "full"
       ? offeringSequence<Offering>("list-collection-offerings", request, collectionId)
       : offeringSequence<TerseOffering>("list-collection-offerings", request, collectionId);
@@ -362,13 +366,13 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
 
   function searchOfferings(
     request: OfferingSearchOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   function searchOfferings(
     request: OfferingSearchOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   function searchOfferings(
     request: OfferingSearchOptions
-  ): CollectionSequence<TerseOffering> | CollectionSequence<Offering> {
+  ): OfferingSequence<TerseOffering> | OfferingSequence<Offering> {
     const body = parseOfferingSearchRequest({
       odp_version: "1.0",
       ...(request.query === undefined ? {} : { query: request.query }),
@@ -389,15 +393,15 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   function continueListOfferings(
     next: string,
     request?: ContinuationOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   function continueListOfferings(
     next: string,
     request: ContinuationOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   function continueListOfferings(
     next: string,
     request: ContinuationOptions = {}
-  ): CollectionSequence<TerseOffering> | CollectionSequence<Offering> {
+  ): OfferingSequence<TerseOffering> | OfferingSequence<Offering> {
     return request.representation === "full"
       ? offeringSequence<Offering>("list-offerings", request, undefined, undefined, next)
       : offeringSequence<TerseOffering>("list-offerings", request, undefined, undefined, next);
@@ -406,15 +410,15 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   function continueSearchOfferings(
     next: string,
     request?: ContinuationOptions & { representation?: "terse" }
-  ): CollectionSequence<TerseOffering>;
+  ): OfferingSequence<TerseOffering>;
   function continueSearchOfferings(
     next: string,
     request: ContinuationOptions & { representation: "full" }
-  ): CollectionSequence<Offering>;
+  ): OfferingSequence<Offering>;
   function continueSearchOfferings(
     next: string,
     request: ContinuationOptions = {}
-  ): CollectionSequence<TerseOffering> | CollectionSequence<Offering> {
+  ): OfferingSequence<TerseOffering> | OfferingSequence<Offering> {
     return request.representation === "full"
       ? offeringSequence<Offering>("search-offerings", request, undefined, undefined, next)
       : offeringSequence<TerseOffering>("search-offerings", request, undefined, undefined, next);
@@ -539,6 +543,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
         safeAttributes = undefined;
         issues.push({
           scope: "attribute_schema",
+          ...(error instanceof OdpResponseTooLargeError ? { code: error.code } : {}),
           message: error instanceof Error ? error.message : "Attribute Schema resolution failed"
         });
       }

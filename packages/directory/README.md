@@ -211,6 +211,10 @@ const suggestions = await directory.suggestServices({ prefix: "gp", limit: 10 })
 
 ## Errors
 
+Successful responses over the byte limit throw `DirectoryResponseTooLargeError`, a `RangeError`
+with code `response_too_large` and a byte `limit`. Oversized error bodies are discarded while
+`DirectoryRequestError` retains the HTTP status and headers.
+
 Invalid local arguments throw `TypeError`, except numeric bounds such as `limit`, `maxItems` and
 `maxPages`, which throw `RangeError`. HTTP failures throw `DirectoryRequestError`, which preserves
 the response status and headers and exposes `code` and `retryable` so one retry helper can serve

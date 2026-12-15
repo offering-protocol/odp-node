@@ -5,6 +5,7 @@ import type {
   SortDefinition
 } from "@offering-protocol/core";
 
+import { OdpResponseTooLargeError } from "./network.js";
 import type { ServiceInspection } from "./inspection.js";
 
 /** FLT-54: a linked capability page carries no more than 100 definitions. */
@@ -16,6 +17,7 @@ const MAX_EFFECTIVE_FILTERS = 1_024;
 const MAX_EFFECTIVE_SORTS = 128;
 
 export interface CapabilityIssue {
+  code?: "response_too_large";
   scope: "service" | "collection";
   kind: "filters" | "sorts";
   message: string;
@@ -158,6 +160,7 @@ export async function resolveSearchCapabilities(
       issues.push({
         scope,
         kind,
+        ...(error instanceof OdpResponseTooLargeError ? { code: error.code } : {}),
         message: error instanceof Error ? error.message : `Invalid ${kind} source.`
       });
     }

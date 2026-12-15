@@ -10,14 +10,14 @@ import {
   type TrustProtocol
 } from "@offering-protocol/core";
 
+import { RedirectChain, mappingFresh } from "./redirects.js";
 import type { OdpCache, OdpCacheRecord } from "./cache.js";
+import { cacheKey, storageForbidden, retainsVary, transportIdentity } from "./cache-identity.js";
 import {
-  cacheKey,
-  isPrivateSharedResponse,
-  retainsVary,
-  transportIdentity
-} from "./cache-identity.js";
-import { createDefaultTransport, DestinationPolicyError } from "./network.js";
+  createDefaultTransport,
+  DestinationPolicyError,
+  OdpResponseTooLargeError
+} from "./network.js";
 import type { OdpTransport } from "./transport.js";
 
 const ODP_MEDIA_TYPE = "application/odp+json";
@@ -173,7 +173,11 @@ async function fetchInspection(
     method: "GET",
     headers: requestHeaders
   };
-  if (cached !== undefined && cachePolicy?.satisfiesWithoutRevalidation(policyRequest) === true) {
+  if (
+    cached !== undefined &&
+    mappingFresh(cached) &&
+    cachePolicy?.satisfiesWithoutRevalidation(policyRequest) === true
+  ) {
     try {
       return inspectionFrom(
         cached.value,
@@ -192,15 +196,17 @@ async function fetchInspection(
   const headers =
     cachePolicy === undefined ? requestHeaders : cachePolicy.revalidationHeaders(policyRequest);
   const revalidationRequest = { ...policyRequest, headers };
-  const response = await fetchWithRedirects(
-    options,
-    new URL(cached?.finalUrl ?? requestedUrl),
-    headers,
-    serviceOrigin
+  const chain = new RedirectChain(options.cachePartition, cached, () =>
+    options.cache?.delete("service-document", key)
   );
+  const response = await fetchWithRedirects(options, requestedUrl, headers, serviceOrigin, chain);
 
   if (response.response.status === 304) {
-    if (cached === undefined || cachePolicy === undefined) {
+    if (
+      cached === undefined ||
+      cachePolicy === undefined ||
+      !chain.matches(response.finalUrl, "GET")
+    ) {
       throw new OdpInspectionError(
         "ODP Service Document returned 304 without a cached representation.",
         "http_error",
@@ -224,6 +230,7 @@ async function fetchInspection(
     }
     const record = {
       ...cached,
+      ...chain.metadata("GET"),
       finalUrl: String(response.finalUrl),
       policy: revalidated.policy.toObject()
     };
@@ -232,7 +239,7 @@ async function fetchInspection(
       record,
       revalidated.policy.storable() &&
         retainsVary(cachePolicy.responseHeaders()["vary"], response.response.headers) &&
-        !isPrivateSharedResponse(options.cachePartition, response.response.headers)
+        !storageForbidden(options.cachePartition, response.response.headers)
     );
     return inspectionFrom(
       cached.value,
@@ -267,13 +274,16 @@ async function fetchInspection(
     key,
     url: String(requestedUrl),
     finalUrl: String(response.finalUrl),
+    ...chain.metadata("GET"),
     value: document,
     policy: policy.toObject()
   };
   await persist(
     options.cache,
     record,
-    policy.storable() && !isPrivateSharedResponse(options.cachePartition, response.response.headers)
+    chain.storable &&
+      policy.storable() &&
+      !storageForbidden(options.cachePartition, response.response.headers)
   );
   return inspectionFrom(document, requestedUrl, response.finalUrl, serviceOrigin, "fetched");
 }
@@ -282,9 +292,11 @@ async function fetchWithRedirects(
   options: InspectServiceOptions,
   initialUrl: URL,
   headers: CachePolicy.Headers,
-  serviceOrigin: string
+  serviceOrigin: string,
+  chain: RedirectChain
 ): Promise<{ response: Response; finalUrl: URL }> {
-  const fetchImpl = options.fetch ?? createDefaultTransport(options.allowLocalNetwork);
+  const fetchImpl =
+    options.fetch ?? createDefaultTransport(options.allowLocalNetwork, SERVICE_DOCUMENT_MAX_BYTES);
   if (typeof fetchImpl !== "function")
     throw new TypeError("ODP inspection requires a fetch implementation.");
   const maximum = options.maxRedirects ?? 5;
@@ -296,7 +308,9 @@ async function fetchWithRedirects(
     for (let redirects = 0; ; redirects += 1) {
       const response = await fetchImpl(current, {
         method: "GET",
-        headers: headersForFetch(headers),
+        headers: headersForFetch(
+          chain.matches(current, "GET") ? headers : requestHeaderRecord(options.acceptLanguage)
+        ),
         redirect: "manual",
         ...(options.signal === undefined ? {} : { signal: options.signal })
       });
@@ -321,10 +335,18 @@ async function fetchWithRedirects(
           "invalid_redirect"
         );
       }
+      await chain.follow(response);
       current = next;
     }
   } catch (error) {
     if (error instanceof OdpInspectionError) throw error;
+    if (error instanceof OdpResponseTooLargeError)
+      throw new OdpInspectionError(
+        "ODP Service Document response is too large.",
+        "response_too_large",
+        undefined,
+        error
+      );
     if (isAbortError(error) || options.signal?.aborted === true)
       throw new OdpInspectionError(
         "ODP Service Document request was aborted.",

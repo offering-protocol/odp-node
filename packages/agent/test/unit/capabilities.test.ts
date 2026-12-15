@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { resolveSearchCapabilities } from "../../src/capabilities.js";
-import type { ServiceInspection } from "../../src/index.js";
+import { OdpResponseTooLargeError, type ServiceInspection } from "../../src/index.js";
 
 const filter = {
   id: "region",
@@ -258,4 +258,13 @@ describe("search capability resolution", () => {
     expect(result.sorts.get("region-order")?.filters[0]?.id).toBe("region");
     expect(result.issues).toEqual([]);
   });
+});
+
+it("retains byte-limit classification on a failed linked capability", async () => {
+  const catalog = await resolveSearchCapabilities({
+    inspection: inspection({ filters: { linked: { href: "/filters" } } }),
+    collection: undefined,
+    loadPage: () => Promise.reject(new OdpResponseTooLargeError(524288))
+  });
+  expect(catalog.issues).toMatchObject([{ kind: "filters", code: "response_too_large" }]);
 });

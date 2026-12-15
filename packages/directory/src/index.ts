@@ -210,6 +210,14 @@ export interface DirectoryClient {
   suggestServices(request: DirectorySuggestionRequest): Promise<string[]>;
 }
 
+export class DirectoryResponseTooLargeError extends RangeError {
+  readonly code = "response_too_large";
+  constructor(readonly limit: number) {
+    super("Directory response exceeds its byte limit");
+    this.name = "DirectoryResponseTooLargeError";
+  }
+}
+
 export class DirectoryRequestError extends Error {
   readonly headers: Headers;
   /** Present so one retry helper can serve this and `OdpRequestError` alike. */
@@ -1093,7 +1101,7 @@ async function boundedText(response: Response, maximum: number): Promise<string>
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maximum) {
     await discard(response);
-    throw new RangeError("Directory response exceeds its byte limit");
+    throw new DirectoryResponseTooLargeError(maximum);
   }
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -1109,7 +1117,7 @@ async function boundedText(response: Response, maximum: number): Promise<string>
         length += chunk.byteLength;
         if (length > maximum) {
           await reader.cancel();
-          throw new RangeError("Directory response exceeds its byte limit");
+          throw new DirectoryResponseTooLargeError(maximum);
         }
         chunks.push(chunk);
       }

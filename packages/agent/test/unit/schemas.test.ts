@@ -342,3 +342,20 @@ describe("Attribute Schema retrieval", () => {
     expect(resolved.validate({ size: 1 })).toBe(true);
   });
 });
+
+it("stops before a fifth document when four schemas exactly consume the graph budget", async () => {
+  const documents: Record<string, unknown> = {};
+  for (let i = 0; i < 4; i++) {
+    const document = {
+      $schema: DIALECT,
+      description: "",
+      type: "object",
+      properties: { next: { $ref: "https://schemas.example/" + String(i + 1) + ".json" } }
+    };
+    document.description = "x".repeat(262144 - JSON.stringify(document).length);
+    documents["https://schemas.example/" + String(i) + ".json"] = document;
+  }
+  const { result, requested } = resolve(documents, "https://schemas.example/0.json");
+  await expect(result).rejects.toMatchObject({ code: "response_too_large", limit: 1048576 });
+  expect(requested).toHaveLength(4);
+});

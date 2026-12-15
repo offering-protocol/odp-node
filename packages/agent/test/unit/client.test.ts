@@ -169,7 +169,7 @@ describe("ODP Service Collection client", () => {
     expect(searches).toBe(5);
   });
 
-  it("conditionally revalidates an explicitly stale Collection search", async () => {
+  it("repeats a stale Collection search without GET preconditions", async () => {
     let searches = 0;
     let conditional: string | null = null;
     const transport = transportFor((url, init) => {
@@ -194,7 +194,7 @@ describe("ODP Service Collection client", () => {
     await odp.searchCollections({ query: "compute" }).pages[Symbol.asyncIterator]().next();
     await odp.searchCollections({ query: "compute" }).pages[Symbol.asyncIterator]().next();
     expect(searches).toBe(2);
-    expect(conditional).toBe('"search-1"');
+    expect(conditional).toBeNull();
   });
 
   it("retrieves a Full Collection and requests localization", async () => {
@@ -913,3 +913,26 @@ describe("ODP Service Offering client", () => {
 function client(transport: typeof fetch) {
   return createOdpServiceClient({ serviceUrl: "https://example.com", transport });
 }
+
+it("preserves a schema byte limit on the Offering issue", async () => {
+  const transport = transportFor((url) =>
+    url.pathname === "/.well-known/odp"
+      ? response(service)
+      : response({
+          odp_version: "1.0",
+          id: "tree",
+          name: "Tree",
+          schema: { url: "https://schemas.example/tree.json" }
+        })
+  );
+  const client = createOdpServiceClient({
+    serviceUrl: "https://example.com",
+    transport,
+    supportingTransport: transportFor(() =>
+      response({ padding: "a".repeat(262144) }, 200, "application/schema+json")
+    )
+  });
+  expect((await client.getOffering("tree")).issues).toMatchObject([
+    { scope: "attribute_schema", code: "response_too_large" }
+  ]);
+});

@@ -338,3 +338,112 @@ describe("ODP agent", () => {
 async function drain(iterable: AsyncIterable<unknown>): Promise<void> {
   for await (const item of iterable) void item;
 }
+
+it("keeps initial provider groups alongside capped, empty and failed results", async () => {
+  const services = ["one", "two", "empty", "incompatible"].map((name) =>
+    directoryService("https://" + name + ".example", name)
+  );
+  const requests: string[] = [];
+  const agent = createOdpAgent({
+    directoryTransport: () => Promise.resolve(directoryJson({ items: services })),
+    serviceClient: (service) =>
+      createOdpServiceClient({
+        serviceUrl: service.service_origin,
+        transport: (url) => {
+          if (url.pathname === "/.well-known/odp")
+            return Promise.resolve(
+              json(
+                service.name === "incompatible"
+                  ? { ...serviceDocument, operations: serviceDocument.operations.slice(0, 2) }
+                  : serviceDocument
+              )
+            );
+          requests.push(url.pathname + url.search);
+          const first = service.name === "one";
+          if (service.name === "empty")
+            return Promise.resolve(json({ odp_version: "1.0", items: [] }));
+          if (url.pathname === "/next")
+            return Promise.resolve(
+              json({
+                odp_version: "1.0",
+                items: [
+                  { id: "b", name: "B" },
+                  { id: "c", name: "C" }
+                ],
+                next: "/unused"
+              })
+            );
+          return Promise.resolve(
+            json({
+              odp_version: "1.0",
+              items: [{ id: "a", name: "A" }],
+              next: "/next?cursor=a%2Fb",
+              refinements: [
+                {
+                  filter_id: "stock",
+                  values: [{ value: first ? true : "true", count: first ? 40 : 70 }]
+                }
+              ]
+            })
+          );
+        }
+      })
+  });
+  const request = {
+    offerings: { query: "plants", refinements: ["stock"] },
+    maxOfferingsPerService: 2
+  };
+  const results = [];
+  for await (const result of agent.searchOfferingsByService(request)) results.push(result);
+  expect(results).toMatchObject([
+    {
+      type: "result",
+      service: { name: "one" },
+      items: [{ id: "a" }, { id: "b" }],
+      refinements: [{ filter_id: "stock", values: [{ value: true, count: 40 }] }]
+    },
+    {
+      type: "result",
+      service: { name: "two" },
+      items: [{ id: "a" }, { id: "b" }],
+      refinements: [{ filter_id: "stock", values: [{ value: "true", count: 70 }] }]
+    },
+    { type: "result", service: { name: "empty" }, items: [], refinements: [] },
+    { type: "issue", service: { name: "incompatible" } }
+  ]);
+  expect(requests.filter((path) => path === "/next?cursor=a%2Fb")).toHaveLength(2);
+  expect(requests).toHaveLength(5);
+  const events = [];
+  for await (const event of agent.searchOfferingsAcrossServices(request)) events.push(event.type);
+  expect(events).toEqual(["offering", "offering", "offering", "offering", "issue"]);
+});
+
+it("keeps typed byte limits in aggregate Directory and Service failures", async () => {
+  const oversized = () =>
+    Promise.resolve(
+      new Response("x".repeat(524289), { headers: { "content-type": "application/json" } })
+    );
+  const directory = createOdpAgent({ directoryTransport: oversized });
+  await expect(
+    directory.searchOfferingsByService()[Symbol.asyncIterator]().next()
+  ).rejects.toMatchObject({ code: "response_too_large" });
+  const agent = createOdpAgent({
+    directoryTransport: () =>
+      Promise.resolve(directoryJson({ items: [directoryService("https://one.example", "One")] })),
+    serviceClient: ({ service_origin }) =>
+      createOdpServiceClient({
+        serviceUrl: service_origin,
+        transport: (url) =>
+          Promise.resolve(
+            url.pathname === "/.well-known/odp"
+              ? json(serviceDocument)
+              : json({ padding: "x".repeat(524289) })
+          )
+      })
+  });
+  await expect(
+    agent.searchOfferingsByService()[Symbol.asyncIterator]().next()
+  ).resolves.toMatchObject({
+    value: { type: "issue", issue: { cause: { code: "response_too_large" } } }
+  });
+});
