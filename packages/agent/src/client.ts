@@ -1,4 +1,11 @@
-import { selectionState, validateSelection, type SelectionState } from "./selection.js";
+import {
+  resolvePageRefinements,
+  refinementDetails,
+  type RefinementDetails,
+  selectionState,
+  validateSelection,
+  type SelectionState
+} from "./selection.js";
 import { budget, inRead, readPages } from "./read.js";
 import {
   buildOdpOperationUrl,
@@ -215,7 +222,23 @@ export interface OdpServiceClient {
   ): Promise<ResolvedAction>;
 }
 
-export function createOdpServiceClient(options: OdpServiceClientOptions): OdpServiceClient {
+export interface OfferingSearchDetails<Item> {
+  page: OfferingPage<Item>;
+  refinements: RefinementDetails;
+}
+
+export interface OdpServiceClientWithDetails extends OdpServiceClient {
+  searchOfferingsDetails(
+    options: OfferingSearchOptions & { representation?: "terse" }
+  ): Promise<OfferingSearchDetails<TerseOffering>>;
+  searchOfferingsDetails(
+    options: OfferingSearchOptions & { representation: "full" }
+  ): Promise<OfferingSearchDetails<Offering>>;
+}
+
+export function createOdpServiceClient(
+  options: OdpServiceClientOptions
+): OdpServiceClientWithDetails {
   const allowLocalNetwork = options.allowLocalNetwork ?? false;
   const transport = options.transport ?? createDefaultTransport(allowLocalNetwork, 524_288);
   const inspectionTransport = options.inspectionTransport ?? options.transport;
@@ -383,6 +406,10 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   function searchOfferings(
     request: OfferingSearchOptions
   ): OfferingSequence<TerseOffering> | OfferingSequence<Offering> {
+    return searchSequence(request);
+  }
+
+  function searchSequence(request: OfferingSearchOptions) {
     const body = parseOfferingSearchRequest({
       odp_version: "1.0",
       ...(request.query === undefined ? {} : { query: request.query }),
@@ -398,6 +425,20 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     return request.representation === "full"
       ? offeringSequence<Offering>("search-offerings", request, undefined, body)
       : offeringSequence<TerseOffering>("search-offerings", request, undefined, body);
+  }
+
+  function searchOfferingsDetails(
+    request: OfferingSearchOptions & { representation?: "terse" }
+  ): Promise<OfferingSearchDetails<TerseOffering>>;
+  function searchOfferingsDetails(
+    request: OfferingSearchOptions & { representation: "full" }
+  ): Promise<OfferingSearchDetails<Offering>>;
+  async function searchOfferingsDetails(
+    request: OfferingSearchOptions
+  ): Promise<OfferingSearchDetails<Offering | TerseOffering>> {
+    const sequence = searchSequence(request);
+    for await (const page of sequence.pages) return { page, refinements: refinementDetails(page) };
+    throw new Error("Missing initial Offering search page");
   }
 
   function continueListOfferings(
@@ -609,6 +650,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     listOfferings,
     listCollectionOfferings,
     searchOfferings,
+    searchOfferingsDetails,
     continueListOfferings,
     continueSearchOfferings,
     getOffering,
@@ -693,6 +735,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     );
     signal?.throwIfAborted();
     validateSelection(body, catalog, state, collectionId !== undefined && collection === undefined);
+    return catalog;
   }
 
   function resolveCapabilities(
@@ -813,7 +856,7 @@ async function* offeringPages<Item>(
     inspection: ServiceInspection,
     body: OfferingSearchRequest,
     signal?: AbortSignal
-  ) => Promise<void>,
+  ) => Promise<SearchCapabilityCatalog | undefined>,
   transport: OdpTransport,
   operation: "list-offerings" | "list-collection-offerings" | "search-offerings",
   request: OfferingListOptions | OfferingSearchOptions,
@@ -829,7 +872,10 @@ async function* offeringPages<Item>(
   const inspection = await inspect(request.signal);
   const inspected =
     continuation === undefined ? requireOperation(inspection, operation) : inspection;
-  if (continuation === undefined && body) await checkSelection(inspected, body, request.signal);
+  const catalog =
+    continuation === undefined && body
+      ? await checkSelection(inspected, body, request.signal)
+      : undefined;
   const url =
     continuation === undefined
       ? buildOdpOperationUrl(
@@ -883,11 +929,16 @@ async function* offeringPages<Item>(
       // OFR-15: only the initial response of a search may carry refinements.
       if (raw.refinements !== undefined)
         throw new TypeError("ODP Offering search continuation cannot contain refinements");
-    } else requireRequestedRefinements(raw.refinements, requestedRefinements);
+    }
     const page = {
       ...raw,
       items: raw.items.map((item) => parseOfferingItem(item, raw.odp_version, strictness))
     } as OfferingPage<Item>;
+    if (count === 0 && body) {
+      const { resolved } = resolvePageRefinements(page, requestedRefinements, catalog);
+      if (resolved.length) page.refinements = resolved.map((entry) => entry.group);
+      else delete page.refinements;
+    }
     yield page;
     if (page.next === undefined) return;
     if (maximum !== undefined && count + 1 >= maximum) return;
@@ -1049,30 +1100,6 @@ function itemStrictness(
 ): boolean | undefined {
   if (representation !== undefined) return representation === "full";
   return continuation === undefined ? false : undefined;
-}
-
-/**
- * OFR-14 and FLT-30: a search response may carry `refinements` only when the request asked for
- * them, every returned `filter_id` must have been requested, and no group may repeat.
- */
-function requireRequestedRefinements(
-  groups: { filter_id: string }[] | undefined,
-  requested: string[] | undefined
-): void {
-  if (groups === undefined) return;
-  if (requested === undefined)
-    throw new TypeError("ODP Offering search returned refinements that were not requested");
-  const allowed = new Set(requested);
-  const seen = new Set<string>();
-  for (const group of groups) {
-    if (!allowed.has(group.filter_id))
-      throw new TypeError(
-        `ODP Offering search returned refinement ${group.filter_id} that was not requested`
-      );
-    if (seen.has(group.filter_id))
-      throw new TypeError(`ODP Offering search repeated refinement group ${group.filter_id}`);
-    seen.add(group.filter_id);
-  }
 }
 
 function requirePageSize(items: unknown[]): void {

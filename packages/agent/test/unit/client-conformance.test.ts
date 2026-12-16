@@ -231,43 +231,33 @@ describe("Offering search refinements", () => {
     for await (const page of pages) expect(page["refinements"]).toEqual([group]);
   });
 
-  it("refuses refinements the request never asked for", async () => {
-    const transport = searchTransport({ odp_version: "1.0", items: [], refinements: [group] });
-    await expect(
-      (async () => {
-        await drain(client(transport).searchOfferings({ query: "gpu" }).pages);
-      })()
-    ).rejects.toThrow("not requested");
-  });
-
-  it("refuses a group for a filter that was not requested", async () => {
+  it.each([
+    [{ query: "gpu" }, [group], "unrequested_group"],
+    [
+      { query: "gpu", refinements: ["region"] },
+      [{ ...group, filter_id: "zone" }],
+      "unrequested_group"
+    ],
+    [{ query: "gpu", refinements: ["region"] }, [group, group], "duplicate_group"]
+  ] as const)("isolates unexpected initial groups for %j", async (input, groups, kind) => {
     const transport = searchTransport({
       odp_version: "1.0",
-      items: [],
-      refinements: [{ filter_id: "zone", values: [{ value: "a", count: 1 }] }]
+      items: [{ id: "gpu", name: "GPU" }],
+      refinements: groups
     });
-    await expect(
-      (async () => {
-        await drain(
-          client(transport).searchOfferings({ query: "gpu", refinements: ["region"] }).pages
-        );
-      })()
-    ).rejects.toThrow("zone");
-  });
-
-  it("refuses a repeated refinement group", async () => {
-    const transport = searchTransport({
-      odp_version: "1.0",
-      items: [],
-      refinements: [group, group]
+    const result = await createOdpServiceClient({
+      serviceUrl: "https://one.example",
+      transport
+    }).searchOfferingsDetails({
+      query: input.query,
+      ...("refinements" in input ? { refinements: [...input.refinements] } : {})
     });
-    await expect(
-      (async () => {
-        await drain(
-          client(transport).searchOfferings({ query: "gpu", refinements: ["region"] }).pages
-        );
-      })()
-    ).rejects.toThrow("repeated refinement group");
+    expect(result.page.items).toHaveLength(1);
+    expect(result.page.refinements).toBeUndefined();
+    expect(result.refinements).toEqual({
+      resolved: [],
+      issues: [{ filterId: groups[0].filter_id, kind }]
+    });
   });
 
   it("refuses refinements on a continuation page", async () => {

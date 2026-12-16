@@ -74,6 +74,14 @@ A failed continuation yields the validated result followed immediately by an iss
 same Service. Consume both events. The flattened iterator emits the retained Offerings before
 the issue. A failure before the first valid page yields just the issue.
 
+Use `client.searchOfferingsDetails(options)` for the initial page and its refinement
+diagnostics. The result contains `page` and `refinements`. Grouped search exposes the same
+metadata in `refinementDetails` on the result event. Each `resolved` entry pairs an accepted
+group with its effective definition. Each entry in `issues` identifies the rejected filter
+by `filterId` and `kind`. An unresolved definition is reported as `unresolved_filter`.
+An omitted requested group is allowed. Ordinary searches also omit rejected groups.
+A continuation failure produces a separate issue event after the retained result.
+
 ```ts
 for await (const result of agent.searchOfferingsByService({
   offerings: { query: "gpu", refinements: ["region"] },
