@@ -246,3 +246,31 @@ remain available.
 - [Service integration](../service/README.md)
 - [Runnable Agent example](../../examples/odp-agent-discovery/README.md)
 - [Normative specification and schemas](https://www.offeringprotocol.org/)
+
+## Offering search inputs
+
+Direct and federated searches validate selectors against each Service's effective catalog.
+A missing Collection source or unresolved capability source leaves unknown selectors eligible.
+Known contradictions and quarantined identifiers fail before the search POST. Decimal values
+in an `in` expression compare numerically and date-times compare by instant.
+
+An `OdpValidationError` for an Offering search request carries an issue path and keyword.
+For catalog constraints, `filter` and `sort` identify the unsupported ID in `params.id`.
+The `operator` issue also includes the requested operator and `allowed` operators. A `value`
+issue includes the filter ID, operator and expected type. A `refinement` issue supplies
+the unsupported IDs in `params.ids`. Federated searches preserve this error as `issue.cause`.
+
+## Read retries
+
+A read operation shares up to three retries and 30 seconds of scheduled waiting across
+redirects and pages. Eligible 429 and 503 responses honor a valid `Retry-After` within
+the remaining budget. A 503 without a delay uses exponential backoff with jitter.
+Malformed delays and a missing delay on 429 return the HTTP failure immediately.
+
+Set `readRetry: false` on the client to disable retries. Use `readRetry: { maxWaitMs: 1000 }`
+to reduce the cumulative wait or `deadlineMs` for an absolute retry cutoff in Unix milliseconds.
+Pass an `AbortSignal` to cancel an operation, including an in-flight request or pending delay.
+
+For `createOdpAgent`, Directory reads and concurrent SDK Service clients share the same
+budget. A Service client can further restrict retries. Custom transports and independently
+implemented clients control their own behavior. The SDK never invokes Actions.

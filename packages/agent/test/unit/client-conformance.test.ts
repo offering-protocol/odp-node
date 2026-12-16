@@ -196,11 +196,28 @@ describe("representation on continuations", () => {
 });
 
 describe("Offering search refinements", () => {
+  const searchable = {
+    ...service,
+    search_capabilities: {
+      filters: {
+        inline: [
+          {
+            id: "region",
+            title: "Filter",
+            description: "Filter",
+            operators: ["eq"],
+            type: "string",
+            refinable: true
+          }
+        ]
+      }
+    }
+  };
   const group = { filter_id: "region", values: [{ value: "eu", count: 3 }] };
 
   function searchTransport(body: unknown): OdpTransport {
     return transportFor((url) => {
-      if (url.pathname === "/.well-known/odp") return response(service);
+      if (url.pathname === "/.well-known/odp") return response(searchable);
       return response(body);
     });
   }
@@ -256,7 +273,7 @@ describe("Offering search refinements", () => {
   it("refuses refinements on a continuation page", async () => {
     let call = 0;
     const transport = transportFor((url) => {
-      if (url.pathname === "/.well-known/odp") return response(service);
+      if (url.pathname === "/.well-known/odp") return response(searchable);
       call += 1;
       if (call === 1)
         return response({

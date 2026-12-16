@@ -1,3 +1,5 @@
+import { budget } from "./read.js";
+import type { ReadRetryPolicy } from "../../../shared/src/read-retry.js";
 import CachePolicy from "http-cache-semantics";
 
 import {
@@ -44,6 +46,7 @@ export interface ServiceInspection {
 }
 
 export interface InspectServiceOptions {
+  readRetry?: ReadRetryPolicy;
   serviceUrl: string | URL;
   acceptLanguage?: string;
   cache?: OdpCache;
@@ -95,6 +98,7 @@ function flightKey(options: InspectServiceOptions, requestedUrl: URL): string {
     options.acceptLanguage ?? "",
     options.cachePartition ?? "",
     transportIdentity(options.fetch),
+    budget(options.readRetry).flightKey(),
     String(options.allowLocalNetwork ?? false),
     String(options.maxRedirects ?? 5),
     String(options.fallbackTtlMs ?? DEFAULT_FALLBACK_TTL_MS)
@@ -299,6 +303,7 @@ async function fetchWithRedirects(
     options.fetch ?? createDefaultTransport(options.allowLocalNetwork, SERVICE_DOCUMENT_MAX_BYTES);
   if (typeof fetchImpl !== "function")
     throw new TypeError("ODP inspection requires a fetch implementation.");
+  const read = budget(options.readRetry);
   const maximum = options.maxRedirects ?? 5;
   if (!Number.isInteger(maximum) || maximum < 0 || maximum > 5) {
     throw new RangeError("maxRedirects must be an integer from 0 through 5");
@@ -306,14 +311,18 @@ async function fetchWithRedirects(
   let current = initialUrl;
   try {
     for (let redirects = 0; ; redirects += 1) {
-      const response = await fetchImpl(current, {
-        method: "GET",
-        headers: headersForFetch(
-          chain.matches(current, "GET") ? headers : requestHeaderRecord(options.acceptLanguage)
-        ),
-        redirect: "manual",
-        ...(options.signal === undefined ? {} : { signal: options.signal })
-      });
+      const response = await read.send(
+        () =>
+          fetchImpl(current, {
+            method: "GET",
+            headers: headersForFetch(
+              chain.matches(current, "GET") ? headers : requestHeaderRecord(options.acceptLanguage)
+            ),
+            redirect: "manual",
+            ...(options.signal === undefined ? {} : { signal: options.signal })
+          }),
+        options.signal
+      );
       if (!REDIRECT_STATUSES.has(response.status)) return { response, finalUrl: current };
       if (redirects >= maximum) {
         throw new OdpInspectionError(

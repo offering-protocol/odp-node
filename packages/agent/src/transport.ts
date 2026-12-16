@@ -1,3 +1,4 @@
+import { budget, sendRead } from "./read.js";
 import CachePolicy from "http-cache-semantics";
 
 import {
@@ -113,7 +114,7 @@ export async function requestOdpValue(
   // The key carries the response format because it decides the media types, byte and depth budgets
   // that the shared fetch is validated against; a caller with a stricter budget must not silently
   // inherit a laxer caller's result.
-  const key = `${transportIdentity(transport)}\u0000${resourceClass}\u0000${formatIdentity(format)}\u0000${identity}`;
+  const key = `${budget().flightKey()}\u0000${transportIdentity(transport)}\u0000${resourceClass}\u0000${formatIdentity(format)}\u0000${identity}`;
   const active = requestFlights.get(cache) ?? new Map<string, Flight>();
   requestFlights.set(cache, active);
   const existing = active.get(key);
@@ -348,7 +349,10 @@ async function send(
         if (value !== null) hopHeaders.set(name, value);
       }
     }
-    response = await transport(current, { ...request, headers: hopHeaders });
+    response = await sendRead(
+      () => transport(current, { ...request, headers: hopHeaders }),
+      request.signal
+    );
     if (!REDIRECT_STATUSES.has(response.status)) break;
     if (redirects === 5) {
       await discard(response);
