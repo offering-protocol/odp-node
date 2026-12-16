@@ -22,3 +22,4 @@ export { OdpRequestError, type OdpTransport } from "./transport.js";
 export { OdpResponseTooLargeError } from "./network.js";
 
 export type { ReadRetryPolicy } from "../../../shared/src/read-retry.js";
+export type { ResolvedRefinement, RefinementIssue, RefinementDetails } from "./selection.js";

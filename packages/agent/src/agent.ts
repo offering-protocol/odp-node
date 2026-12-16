@@ -1,3 +1,4 @@
+import { refinementDetails, type RefinementDetails } from "./selection.js";
 import { budget, inRead } from "./read.js";
 import type { ReadRetryPolicy } from "../../../shared/src/read-retry.js";
 import {
@@ -62,6 +63,7 @@ export type ServiceOfferingResult =
       service: DirectoryService;
       items: TerseOffering[];
       refinements: RefinementGroup[];
+      refinementDetails?: RefinementDetails;
     }
   | FederatedIssueEvent;
 
@@ -168,7 +170,8 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent
       const sequence = sequenceFor(client, options);
       for await (const page of sequence.pages) {
         if (!receivedPage) {
-          result.refinements = page.refinements ?? [];
+          result.refinementDetails = refinementDetails(page, request.refinements);
+          result.refinements = result.refinementDetails.resolved.map((entry) => entry.group);
           receivedPage = true;
         }
         items.push(...page.items.slice(0, maxItems - items.length));

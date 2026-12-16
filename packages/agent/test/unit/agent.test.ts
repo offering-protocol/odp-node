@@ -370,7 +370,18 @@ it("keeps initial provider groups alongside capped, empty and failed results", a
               json(
                 service.name === "incompatible"
                   ? { ...serviceDocument, operations: serviceDocument.operations.slice(0, 2) }
-                  : serviceDocument
+                  : service.name === "two"
+                    ? {
+                        ...serviceDocument,
+                        search_capabilities: {
+                          filters: {
+                            inline: serviceDocument.search_capabilities.filters.inline.map(
+                              (filter) => ({ ...filter, type: "string" })
+                            )
+                          }
+                        }
+                      }
+                    : serviceDocument
               )
             );
           requests.push(url.pathname + url.search);
@@ -666,3 +677,95 @@ it.each([false, true])(
     );
   }
 );
+
+it("isolates invalid refinements from accepted counts and a later HTTP failure", async () => {
+  const paths: string[] = [];
+  const group = {
+    filter_id: "label",
+    values: [{ value: "true", count: 43, count_relation: "lower_bound" }]
+  };
+  const document = {
+    ...serviceDocument,
+    search_capabilities: {
+      filters: {
+        inline: ["stock", "label", "price", "omitted"].map((id) => ({
+          id,
+          title: id,
+          description: id,
+          operators: ["eq"],
+          refinable: true,
+          type: id === "stock" ? "boolean" : id === "price" ? "decimal" : "string"
+        }))
+      }
+    }
+  };
+  const client = createOdpServiceClient({
+    serviceUrl: "https://one.example",
+    transport: (url, init) => {
+      paths.push(String(init?.method) + url.pathname);
+      if (url.pathname === "/.well-known/odp") return Promise.resolve(json(document));
+      if (url.pathname === "/next")
+        return Promise.resolve(
+          new Response(null, { status: 429, headers: { "Retry-After": "60" } })
+        );
+      return Promise.resolve(
+        json({
+          odp_version: "1.0",
+          items: [{ id: "a", name: "A" }],
+          next: "/next",
+          refinements: [
+            { filter_id: "stock", values: [{ value: "true", count: 1 }] },
+            group,
+            { filter_id: "local", values: [{ value: true, count: 2 }] },
+            {
+              filter_id: "price",
+              values: [
+                { value: "1.00", count: 3 },
+                { value: "1.0", count: 4 }
+              ]
+            }
+          ]
+        })
+      );
+    }
+  });
+  const request = {
+    query: "a",
+    collection_id: "plants",
+    refinements: ["stock", "label", "price", "local", "omitted"]
+  };
+  const expected = {
+    resolved: [{ definition: { id: "label", type: "string" }, group }],
+    issues: [
+      { filterId: "stock", kind: "invalid_value" },
+      { filterId: "local", kind: "unresolved_filter" },
+      { filterId: "price", kind: "duplicate_value" }
+    ]
+  };
+  const details = await client.searchOfferingsDetails(request);
+  expect(details.page).toMatchObject({ items: [{ id: "a" }], refinements: [group] });
+  expect(details.refinements).toMatchObject(expected);
+  expect(paths).toEqual(["GET/.well-known/odp", "POST/odp/offerings/search"]);
+  paths.length = 0;
+  const full = await client.searchOfferingsDetails({ ...request, representation: "full" });
+  expect(full.refinements).toMatchObject(expected);
+  expect(paths).toEqual(["POST/odp/offerings/search"]);
+  paths.length = 0;
+  const ordinary = await client.searchOfferings(request).pages[Symbol.asyncIterator]().next();
+  expect(ordinary.value).toEqual(details.page);
+  expect(paths).toEqual(["POST/odp/offerings/search"]);
+  paths.length = 0;
+  const agent = createOdpAgent({
+    directoryTransport: () =>
+      Promise.resolve(directoryJson({ items: [directoryService("https://one.example", "One")] })),
+    serviceClient: () => client
+  });
+  const events = [];
+  for await (const event of agent.searchOfferingsByService({ offerings: request }))
+    events.push(event);
+  expect(events).toMatchObject([
+    { type: "result", items: [{ id: "a" }], refinements: [group], refinementDetails: expected },
+    { type: "issue", issue: { cause: { status: 429 } } }
+  ]);
+  expect(paths).toEqual(["POST/odp/offerings/search", "GET/next"]);
+});
