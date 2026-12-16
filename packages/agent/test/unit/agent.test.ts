@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  OdpRequestError,
   createOdpAgent,
   createOdpServiceClient,
   type FederatedDiscoveryEvent
@@ -445,5 +446,111 @@ it("keeps typed byte limits in aggregate Directory and Service failures", async 
     agent.searchOfferingsByService()[Symbol.asyncIterator]().next()
   ).resolves.toMatchObject({
     value: { type: "issue", issue: { cause: { code: "response_too_large" } } }
+  });
+});
+
+describe.each(["search", "browse", "collection"])("%s partial discovery", (mode) => {
+  it.each(["429", "invalid", "first", "cap", "abort"])("handles %s", async (scenario) => {
+    const items = Array.from({ length: 10 }, (_, i) => ({ id: "plant" + i, name: "Plant" }));
+    const groups =
+      mode === "search" ? [{ filter_id: "stock", values: [{ value: true, count: 40 }] }] : [];
+    const services = ["one", "two"].map((name) =>
+      directoryService("https://" + name + ".example", name)
+    );
+    const controller = new AbortController();
+    const paths: string[] = [];
+    const agent = createOdpAgent({
+      directoryTransport: () => Promise.resolve(directoryJson({ items: services })),
+      serviceClient: (service) =>
+        createOdpServiceClient({
+          serviceUrl: service.service_origin,
+          transport: (url) => {
+            if (url.pathname === "/.well-known/odp")
+              return Promise.resolve(
+                json({
+                  ...serviceDocument,
+                  operations: [
+                    ...serviceDocument.operations,
+                    { authentication: "not-required", name: "list-collection-offerings" }
+                  ]
+                })
+              );
+            if (service.name === "two")
+              return Promise.resolve(
+                json({ odp_version: "1.0", items: [{ id: "other", name: "Other" }] })
+              );
+            paths.push(url.pathname);
+            if (url.pathname === "/next") {
+              if (scenario === "abort") {
+                controller.abort();
+                return Promise.reject(new DOMException("Aborted", "AbortError"));
+              }
+              if (scenario === "invalid")
+                return Promise.resolve(json({ odp_version: "1.0", items: [...items, {}] }));
+            }
+            if (scenario === "first" || url.pathname === "/next")
+              return Promise.resolve(
+                new Response(null, { status: 429, headers: { "Retry-After": "60" } })
+              );
+            return Promise.resolve(
+              json({
+                odp_version: "1.0",
+                items,
+                next: "/next",
+                ...(groups.length ? { refinements: groups } : {})
+              })
+            );
+          }
+        })
+    });
+    const request = {
+      offerings:
+        mode === "search"
+          ? { query: "plants", refinements: ["stock"] }
+          : mode === "collection"
+            ? { collection_id: "plants" }
+            : {},
+      maxOfferingsPerService: scenario === "cap" ? 10 : 11,
+      signal: controller.signal
+    };
+    const firstPath =
+      mode === "search"
+        ? "/odp/offerings/search"
+        : mode === "collection"
+          ? "/odp/collections/plants/offerings"
+          : "/odp/offerings";
+    if (scenario === "abort") {
+      await expect(drain(agent.searchOfferingsByService(request))).rejects.toMatchObject({
+        name: "AbortError"
+      });
+      expect(paths).toEqual([firstPath, "/next"]);
+      return;
+    }
+    for (const flat of [false, true]) {
+      paths.length = 0;
+      const events = [];
+      const stream = flat
+        ? agent.searchOfferingsAcrossServices(request)
+        : agent.searchOfferingsByService(request);
+      for await (const event of stream) events.push(event);
+      const success = flat
+        ? items.map((offering) => ({ type: "offering", offering }))
+        : [{ type: "result", items, refinements: groups }];
+      expect(events).toMatchObject([
+        ...(scenario === "first" ? [] : success),
+        ...(scenario === "cap" ? [] : [{ type: "issue", service: { name: "one" } }]),
+        flat
+          ? { type: "offering", service: { name: "two" }, offering: { id: "other" } }
+          : { type: "result", service: { name: "two" }, items: [{ id: "other" }] }
+      ]);
+      const issue = events.find((event) => event.type === "issue");
+      if (scenario === "429" || scenario === "first") {
+        expect(issue?.issue.cause).toBeInstanceOf(OdpRequestError);
+        expect(issue?.issue.cause).toMatchObject({ status: 429 });
+      }
+      expect(paths).toEqual(
+        scenario === "first" || scenario === "cap" ? [firstPath] : [firstPath, "/next"]
+      );
+    }
   });
 });

@@ -70,6 +70,9 @@ localization, persistent caching, or access-context cache partitions for each di
 Use `searchOfferingsByService` on the Agent returned by `createOdpAgent` to retain the
 initial page's refinement groups for each Service, including Services with no items. Counts
 describe the full search even when `maxOfferingsPerService` caps the returned items.
+A failed continuation yields the validated result followed immediately by an issue for the
+same Service. Consume both events. The flattened iterator emits the retained Offerings before
+the issue. A failure before the first valid page yields just the issue.
 
 ```ts
 for await (const result of agent.searchOfferingsByService({
