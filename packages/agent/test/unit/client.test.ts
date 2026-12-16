@@ -523,6 +523,26 @@ describe("ODP Service Offering client", () => {
     let body: unknown;
     const transport = transportFor((url, init) => {
       if (url.pathname === "/.well-known/odp") return response(service);
+      if (url.pathname === "/odp/collections/compute")
+        return response({
+          odp_version: "1.0",
+          id: "compute",
+          name: "Compute",
+          search_capabilities: {
+            filters: {
+              inline: [
+                {
+                  id: "region",
+                  title: "Region",
+                  description: "Region",
+                  type: "string",
+                  operators: ["eq"],
+                  refinable: true
+                }
+              ]
+            }
+          }
+        });
       body = JSON.parse(typeof init.body === "string" ? init.body : "null");
       return response({ odp_version: "1.0", items: [] });
     });

@@ -20,3 +20,5 @@ export type {
 export type { JsonSchema } from "./schemas.js";
 export { OdpRequestError, type OdpTransport } from "./transport.js";
 export { OdpResponseTooLargeError } from "./network.js";
+
+export type { ReadRetryPolicy } from "../../../shared/src/read-retry.js";

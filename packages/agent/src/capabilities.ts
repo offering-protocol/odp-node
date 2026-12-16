@@ -1,3 +1,4 @@
+import type { SelectionState } from "./selection.js";
 import type {
   FilterDefinition,
   PageEnvelope,
@@ -59,7 +60,8 @@ function linkedHref(source: CapabilitySource): string | undefined {
 }
 
 export async function resolveSearchCapabilities(
-  options: CapabilityResolverOptions
+  options: CapabilityResolverOptions,
+  state?: SelectionState
 ): Promise<SearchCapabilityCatalog> {
   const filters = new Map<string, FilterDefinition>();
   const sorts = new Map<string, SortDefinition>();
@@ -94,6 +96,7 @@ export async function resolveSearchCapabilities(
   for (const [id, sort] of sorts) {
     const definitions = sort.keys.map((key) => filters.get(key.filter_id));
     if (definitions.some((definition) => definition === undefined)) {
+      state?.sorts.quarantined.add(id);
       issues.push({
         scope: sortScopes.get(id) ?? "collection",
         kind: "sorts",
@@ -145,6 +148,7 @@ export async function resolveSearchCapabilities(
         throw new RangeError(`Effective ${kind} exceed their limit.`);
 
       for (const id of crossSource) {
+        state?.[kind].quarantined.add(id);
         target.delete(id);
         if (kind === "sorts") sortScopes.delete(id);
       }
@@ -155,6 +159,8 @@ export async function resolveSearchCapabilities(
       if (crossSource.length > 0)
         issues.push({ scope, kind, message: `Duplicate ${kind}: ${crossSource.join(", ")}` });
     } catch (error) {
+      options.signal?.throwIfAborted();
+      if (state) state[kind].unresolved = true;
       // FLT-57: a failed or invalid source is omitted from the catalog and reported as a scoped
       // issue; unrelated sources stay usable.
       issues.push({

@@ -1,3 +1,5 @@
+import { ReadBudget, type ReadRetryPolicy } from "../../../shared/src/read-retry.js";
+export type { ReadRetryPolicy } from "../../../shared/src/read-retry.js";
 import {
   PAYMENT_OPTIONS,
   isLocalResourceIdentifier,
@@ -21,6 +23,7 @@ export type DirectoryEnvironment = keyof typeof DIRECTORY_ORIGINS;
 export type DirectoryTransport = typeof globalThis.fetch;
 
 export interface DirectoryClientOptions {
+  readRetry?: ReadRetryPolicy;
   environment?: DirectoryEnvironment;
   transport?: DirectoryTransport;
 }
@@ -383,9 +386,10 @@ export function createDirectoryClient(options: DirectoryClientOptions = {}): Dir
           };
     // Without a cycle check a directory that repeats a cursor would page forever now that the
     // traversal is no longer capped at 16.
+    const read = new ReadBudget(options.readRetry);
     const visited = new Set<string>([String(url)]);
     for (let pageNumber = 0; ; pageNumber += 1) {
-      const page = parseSearchPage(await requestJson(url, init), parseItem);
+      const page = parseSearchPage(await requestJson(url, init, read), parseItem);
       yield page;
       if (page.next === undefined) return;
       // The caller's own bound ends the sequence cleanly; the last yielded page still carries
@@ -398,7 +402,11 @@ export function createDirectoryClient(options: DirectoryClientOptions = {}): Dir
     }
   }
 
-  async function requestJson(url: URL, init: RequestInit): Promise<unknown> {
+  async function requestJson(
+    url: URL,
+    init: RequestInit,
+    read = new ReadBudget(options.readRetry)
+  ): Promise<unknown> {
     const headers = new Headers(init.headers);
     headers.set("accept", MEDIA_TYPE);
     if (init.body !== undefined) headers.set("content-type", MEDIA_TYPE);
@@ -406,7 +414,7 @@ export function createDirectoryClient(options: DirectoryClientOptions = {}): Dir
     let request: RequestInit = { ...init, headers, redirect: "manual" };
     let response: Response | undefined;
     for (let redirects = 0; redirects <= 5; redirects += 1) {
-      response = await transport(current, request);
+      response = await read.send(() => transport(current, request), request.signal);
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       if (redirects === 5) {
         await discard(response);

@@ -228,3 +228,14 @@ client rejects cross-origin redirects and continuations before retrieving them.
 - [Core models and validation](../core/README.md)
 - [Canonical directory](https://directory.inflowpay.ai/)
 - [Normative specification and schemas](https://www.offeringprotocol.org/)
+
+## Read retries
+
+A read operation shares up to three retries and 30 seconds of scheduled waiting across
+redirects and pages. Eligible 429 and 503 responses honor a valid `Retry-After` within
+the remaining budget. A 503 without a delay uses exponential backoff with jitter.
+Malformed delays and a missing delay on 429 return the HTTP failure immediately.
+
+Set `readRetry: false` on the client to disable retries. Use `readRetry: { maxWaitMs: 1000 }`
+to reduce the cumulative wait or `deadlineMs` for an absolute retry cutoff in Unix milliseconds.
+Pass an `AbortSignal` to cancel an operation, including an in-flight request or pending delay.

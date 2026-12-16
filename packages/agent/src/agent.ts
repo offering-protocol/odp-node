@@ -1,3 +1,5 @@
+import { budget, inRead } from "./read.js";
+import type { ReadRetryPolicy } from "../../../shared/src/read-retry.js";
 import {
   createDirectoryClient,
   type DirectoryEnvironment,
@@ -18,6 +20,7 @@ export type OdpServiceClientFactory = (
 ) => OdpServiceClient | Promise<OdpServiceClient>;
 
 export interface OdpAgentOptions {
+  readRetry?: ReadRetryPolicy;
   directoryTransport?: DirectoryTransport;
   environment?: DirectoryEnvironment;
   serviceClient?: OdpServiceClientFactory;
@@ -69,16 +72,14 @@ export interface OdpDiscoveryAgent extends OdpAgent {
 }
 
 export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent {
-  const directory = createDirectoryClient({
-    ...(options.environment === undefined ? {} : { environment: options.environment }),
-    ...(options.directoryTransport === undefined ? {} : { transport: options.directoryTransport })
-  });
+  const environment = options.environment ?? "production";
+  const transport = options.directoryTransport ?? globalThis.fetch;
   const createServiceClient: OdpServiceClientFactory =
     options.serviceClient ??
     ((service) => createOdpServiceClient({ serviceUrl: service.service_origin }));
 
   return {
-    environment: directory.environment,
+    environment,
     searchOfferingsByService,
     async *searchOfferingsAcrossServices(request = {}) {
       for await (const result of searchOfferingsByService(request)) {
@@ -109,6 +110,12 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent
         ? controller.signal
         : AbortSignal.any([request.signal, controller.signal]);
     try {
+      const read = budget(options.readRetry);
+      const directory = createDirectoryClient({
+        environment,
+        readRetry: false,
+        transport: (input, init) => read.send(() => transport(input, init), signal)
+      });
       const services: DirectoryService[] = [];
       for await (const service of directory.searchServices(request.services, {
         maxItems: maxServices,
@@ -121,7 +128,9 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent
       // without a handler — a consumer `break` used to crash the process with an unhandled
       // rejection once any in-flight service search failed.
       const results = services.map((service) =>
-        schedule(() => searchService(service, request.offerings ?? {}, maxOfferings, signal)).then(
+        schedule(() =>
+          inRead(read, () => searchService(service, request.offerings ?? {}, maxOfferings, signal))
+        ).then(
           (value) => ({ ok: true, value }) as const,
           (error: unknown) => ({ ok: false, error }) as const
         )

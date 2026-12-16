@@ -18,6 +18,20 @@ const serviceDocument = {
     { authentication: "not-required", name: "get-offering" },
     { authentication: "not-required", name: "search-offerings" }
   ],
+  search_capabilities: {
+    filters: {
+      inline: [
+        {
+          id: "stock",
+          title: "Filter",
+          description: "Filter",
+          operators: ["eq"],
+          type: "boolean",
+          refinable: true
+        }
+      ]
+    }
+  },
   http: { endpoint_base: "/odp" }
 };
 
@@ -554,3 +568,101 @@ describe.each(["search", "browse", "collection"])("%s partial discovery", (mode)
     }
   });
 });
+
+it("shares retries across Directory, concurrent Services and continuation reads", async () => {
+  const services = ["one", "two", "unaffected"].map((name) =>
+    directoryService("https://" + name + ".example", name)
+  );
+  let directoryCalls = 0;
+  const first: string[] = [];
+  const continuations: string[] = [];
+  const transient = () => new Response(null, { status: 429, headers: { "retry-after": "0" } });
+  const agent = createOdpAgent({
+    directoryTransport: () =>
+      Promise.resolve(++directoryCalls === 1 ? transient() : directoryJson({ items: services })),
+    serviceClient: (service) =>
+      createOdpServiceClient({
+        serviceUrl: service.service_origin,
+        transport: (url) => {
+          if (url.pathname === "/.well-known/odp") return Promise.resolve(json(serviceDocument));
+          if (url.pathname === "/more") {
+            continuations.push(service.name);
+            return Promise.resolve(transient());
+          }
+          first.push(service.name);
+          return Promise.resolve(
+            json({
+              odp_version: "1.0",
+              items: [{ id: "p", name: "Plant" }],
+              refinements: [{ filter_id: "stock", values: [{ value: true, count: 40 }] }],
+              ...(service.name === "unaffected" ? {} : { next: "/more" })
+            })
+          );
+        }
+      })
+  });
+  const events = [];
+  for await (const event of agent.searchOfferingsByService({
+    offerings: { query: "plant", refinements: ["stock"] }
+  }))
+    events.push(event);
+  expect(events.map((e) => [e.service.name, e.type])).toEqual([
+    ["one", "result"],
+    ["one", "issue"],
+    ["two", "result"],
+    ["two", "issue"],
+    ["unaffected", "result"]
+  ]);
+  for (const e of events)
+    if (e.type === "result") {
+      expect(e.items).toHaveLength(1);
+      expect(e.refinements).toMatchObject([{ values: [{ count: 40 }] }]);
+    } else expect(e.issue.cause).toMatchObject({ status: 429 });
+  expect(directoryCalls).toBe(2);
+  expect(first.sort()).toEqual(["one", "two", "unaffected"]);
+  expect(continuations).toHaveLength(4);
+});
+
+it.each([false, true])(
+  "applies caller retry controls across inspection, POST and redirected reads: %s",
+  async (enabled) => {
+    const paths: string[] = [];
+    const client = createOdpServiceClient({
+      serviceUrl: "https://one.example",
+      ...(enabled ? {} : { readRetry: false as const }),
+      transport: (url, init) => {
+        paths.push(String(init?.method) + " " + url.pathname);
+        if (paths.length === 2) return Promise.resolve(json(serviceDocument));
+        if (paths.length === 4)
+          return Promise.resolve(
+            new Response(null, { status: 307, headers: { location: "/redirected" } })
+          );
+        if (paths.length === 6)
+          return Promise.resolve(
+            json({ odp_version: "1.0", items: [{ id: "p", name: "Plant" }], next: "/more" })
+          );
+        return Promise.resolve(
+          new Response(null, { status: 503, headers: { "Retry-After": "0" } })
+        );
+      }
+    });
+    const pages = client.searchOfferings({ query: "plant" }).pages[Symbol.asyncIterator]();
+    if (enabled) await pages.next();
+    await expect(pages.next()).rejects.toMatchObject({ status: 503 });
+    const inspection = "GET /.well-known/odp";
+    const search = "POST /odp/offerings/search";
+    expect(paths).toEqual(
+      enabled
+        ? [
+            inspection,
+            inspection,
+            search,
+            search,
+            "POST /redirected",
+            "POST /redirected",
+            "GET /more"
+          ]
+        : [inspection]
+    );
+  }
+);

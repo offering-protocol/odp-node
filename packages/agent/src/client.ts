@@ -1,3 +1,5 @@
+import { selectionState, validateSelection, type SelectionState } from "./selection.js";
+import { budget, inRead, readPages } from "./read.js";
 import {
   buildOdpOperationUrl,
   parseCollection,
@@ -254,6 +256,7 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   const inspect = (signal?: AbortSignal): Promise<ServiceInspection> => {
     const base = {
       serviceUrl: options.serviceUrl,
+      ...(options.readRetry === undefined ? {} : { readRetry: options.readRetry }),
       ...(inspectionTransport === undefined ? {} : { fetch: inspectionTransport }),
       allowLocalNetwork,
       ...(options.acceptLanguage === undefined ? {} : { acceptLanguage: options.acceptLanguage }),
@@ -285,18 +288,21 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   ): CollectionSequence<Item> => {
     const request = withScopedSignal(input, scoped(input.signal));
     const pages = (): AsyncGenerator<PageEnvelope<Item>> =>
-      collectionPages<Item>(
-        inspect,
-        transport,
-        operation,
-        request,
-        initialPageSize,
-        options.acceptLanguage,
-        catalogCache,
-        cacheContext,
-        fallbacks,
-        body,
-        next
+      readPages(
+        collectionPages<Item>(
+          inspect,
+          transport,
+          operation,
+          request,
+          initialPageSize,
+          options.acceptLanguage,
+          catalogCache,
+          cacheContext,
+          fallbacks,
+          body,
+          next
+        ),
+        options.readRetry
       );
     return {
       pages: { [Symbol.asyncIterator]: pages },
@@ -313,19 +319,23 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
   ): OfferingSequence<Item> => {
     const request = withScopedSignal(input, scoped(input.signal));
     const pages = (): AsyncGenerator<OfferingPage<Item>> =>
-      offeringPages<Item>(
-        inspect,
-        transport,
-        operation,
-        request,
-        initialPageSize,
-        options.acceptLanguage,
-        catalogCache,
-        cacheContext,
-        fallbacks,
-        collectionId,
-        body,
-        next
+      readPages(
+        offeringPages<Item>(
+          inspect,
+          checkSelection,
+          transport,
+          operation,
+          request,
+          initialPageSize,
+          options.acceptLanguage,
+          catalogCache,
+          cacheContext,
+          fallbacks,
+          collectionId,
+          body,
+          next
+        ),
+        options.readRetry
       );
     return {
       pages: { [Symbol.asyncIterator]: pages },
@@ -428,30 +438,32 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     id: string,
     request: CollectionGetOptions = {}
   ): Promise<Collection> {
-    const signal = scoped(request.signal);
-    const inspected = requireOperation(await inspect(signal), "get-collection");
-    const url = buildOdpOperationUrl(
-      inspected.document.http.endpoint_base,
-      "get-collection",
-      inspected.serviceOrigin,
-      id
-    );
-    addRepresentation(url, request.representation);
-    const value = await requestOdpValue(
-      transport,
-      url,
-      requestInit("GET", signal),
-      options.acceptLanguage,
-      catalogCache,
-      cacheContext,
-      "collection",
-      fallbacks.collectionMs,
-      parseAgentCollection
-    );
-    const collection = parseAgentCollection(value);
-    requireCollectionRepresentation(collection, request.representation ?? "full");
-    requireResourceId(collection.id, id, "Collection");
-    return collection;
+    return inRead(budget(options.readRetry), async () => {
+      const signal = scoped(request.signal);
+      const inspected = requireOperation(await inspect(signal), "get-collection");
+      const url = buildOdpOperationUrl(
+        inspected.document.http.endpoint_base,
+        "get-collection",
+        inspected.serviceOrigin,
+        id
+      );
+      addRepresentation(url, request.representation);
+      const value = await requestOdpValue(
+        transport,
+        url,
+        requestInit("GET", signal),
+        options.acceptLanguage,
+        catalogCache,
+        cacheContext,
+        "collection",
+        fallbacks.collectionMs,
+        parseAgentCollection
+      );
+      const collection = parseAgentCollection(value);
+      requireCollectionRepresentation(collection, request.representation ?? "full");
+      requireResourceId(collection.id, id, "Collection");
+      return collection;
+    });
   }
 
   function getOffering(
@@ -466,13 +478,15 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     id: string,
     request: OfferingGetOptions = {}
   ): Promise<OfferingDetails | TerseOffering> {
-    const signal = scoped(request.signal);
-    const { offering, serviceOpenApiUrl, url } = await getOfferingWire(id, request);
-    // `getOfferingWire` has already asserted the representation. This is a Top-Level Document, not
-    // an item nested in a page, so it legitimately carries `odp_version` (VER-01 rather than
-    // VER-03) and must not go through the nested-item parser.
-    if (request.representation === "terse") return offering as TerseOffering;
-    return enrichOffering(offering, url, serviceOpenApiUrl, signal);
+    return inRead(budget(options.readRetry), async () => {
+      const signal = scoped(request.signal);
+      const { offering, serviceOpenApiUrl, url } = await getOfferingWire(id, request);
+      // `getOfferingWire` has already asserted the representation. This is a Top-Level Document, not
+      // an item nested in a page, so it legitimately carries `odp_version` (VER-01 rather than
+      // VER-03) and must not go through the nested-item parser.
+      if (request.representation === "terse") return offering as TerseOffering;
+      return enrichOffering(offering, url, serviceOpenApiUrl, signal);
+    });
   }
 
   async function getOfferingWire(
@@ -582,13 +596,15 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     },
     getCollection,
     async getCollectionSearchCapabilities(id, request = {}) {
-      const signal = scoped(request.signal);
-      const inspected = await inspect(signal);
-      const collection = await getCollection(id, {
-        representation: "full",
-        ...(signal === undefined ? {} : { signal })
+      return inRead(budget(options.readRetry), async () => {
+        const signal = scoped(request.signal);
+        const inspected = await inspect(signal);
+        const collection = await getCollection(id, {
+          representation: "full",
+          ...(signal === undefined ? {} : { signal })
+        });
+        return resolveCapabilities(inspected, collection.search_capabilities, signal);
       });
-      return resolveCapabilities(inspected, collection.search_capabilities, signal);
     },
     listOfferings,
     listCollectionOfferings,
@@ -597,85 +613,119 @@ export function createOdpServiceClient(options: OdpServiceClientOptions): OdpSer
     continueSearchOfferings,
     getOffering,
     async resolveAction(offeringId, actionId, request = {}) {
-      const signal = scoped(request.signal);
-      const { offering, serviceOpenApiUrl, url } = await getOfferingWire(offeringId, {
-        representation: "full",
-        ...(signal === undefined ? {} : { signal })
-      });
-      const normalized = normalizeActions(offering.actions, url.origin, serviceOpenApiUrl);
-      const action = normalized.actions?.find(({ id }) => id === actionId);
-      if (action === undefined)
-        throw new Error(`ODP Offering does not expose usable Action ${actionId}`);
-      if (action.target.kind === "http") {
-        const httpAction = { ...action, target: action.target };
-        const reference = action.target.request?.schema;
-        if (reference === undefined) return { action: httpAction };
-        const resolved = await resolveSchema({
-          url: resolveResourceReference(reference.url, url),
+      return inRead(budget(options.readRetry), async () => {
+        const signal = scoped(request.signal);
+        const { offering, serviceOpenApiUrl, url } = await getOfferingWire(offeringId, {
+          representation: "full",
+          ...(signal === undefined ? {} : { signal })
+        });
+        const normalized = normalizeActions(offering.actions, url.origin, serviceOpenApiUrl);
+        const action = normalized.actions?.find(({ id }) => id === actionId);
+        if (action === undefined)
+          throw new Error(`ODP Offering does not expose usable Action ${actionId}`);
+        if (action.target.kind === "http") {
+          const httpAction = { ...action, target: action.target };
+          const reference = action.target.request?.schema;
+          if (reference === undefined) return { action: httpAction };
+          const resolved = await resolveSchema({
+            url: resolveResourceReference(reference.url, url),
+            transport: supportingTransport,
+            allowLocalNetwork,
+            ...(supportingCache === undefined ? {} : { cache: supportingCache }),
+            resourceClass: "action-request-schema",
+            ...(signal === undefined ? {} : { signal })
+          });
+          return { action: httpAction, request_schema: resolved.schema };
+        }
+        const openApiAction = { ...action, target: action.target };
+        const resolved = await resolveOpenApiOperation({
+          url: new URL(action.target.url),
+          operationId: action.target.operation_id,
           transport: supportingTransport,
           allowLocalNetwork,
           ...(supportingCache === undefined ? {} : { cache: supportingCache }),
-          resourceClass: "action-request-schema",
           ...(signal === undefined ? {} : { signal })
         });
-        return { action: httpAction, request_schema: resolved.schema };
-      }
-      const openApiAction = { ...action, target: action.target };
-      const resolved = await resolveOpenApiOperation({
-        url: new URL(action.target.url),
-        operationId: action.target.operation_id,
-        transport: supportingTransport,
-        allowLocalNetwork,
-        ...(supportingCache === undefined ? {} : { cache: supportingCache }),
-        ...(signal === undefined ? {} : { signal })
+        return {
+          action: openApiAction,
+          openapi_document: resolved.document,
+          operation: resolved.operation
+        };
       });
-      return {
-        action: openApiAction,
-        openapi_document: resolved.document,
-        operation: resolved.operation
-      };
     },
     async getOfferingSearchCapabilities(collectionId, request = {}) {
-      const signal = scoped(request.signal);
-      const inspected = await inspect(signal);
-      const collection =
-        collectionId === undefined
-          ? undefined
-          : await getCollection(collectionId, {
-              representation: "full",
-              ...(signal === undefined ? {} : { signal })
-            });
-      return resolveCapabilities(inspected, collection?.search_capabilities, signal);
+      return inRead(budget(options.readRetry), async () => {
+        const signal = scoped(request.signal);
+        const inspected = await inspect(signal);
+        const collection =
+          collectionId === undefined
+            ? undefined
+            : await getCollection(collectionId, {
+                representation: "full",
+                ...(signal === undefined ? {} : { signal })
+              });
+        return resolveCapabilities(inspected, collection?.search_capabilities, signal);
+      });
     }
   };
+
+  async function checkSelection(
+    inspected: ServiceInspection,
+    body: OfferingSearchRequest,
+    signal?: AbortSignal
+  ) {
+    if (!body.filters && !body.refinements && !body.sort) return;
+    const state = selectionState();
+    const collectionId = body.collection_id;
+    const collection =
+      collectionId !== undefined &&
+      inspected.capabilities.operations.some((op) => op.name === "get-collection")
+        ? await getCollection(collectionId, {
+            representation: "full",
+            ...(signal === undefined ? {} : { signal })
+          })
+        : undefined;
+    const catalog = await resolveCapabilities(
+      inspected,
+      collection?.search_capabilities,
+      signal,
+      state
+    );
+    signal?.throwIfAborted();
+    validateSelection(body, catalog, state, collectionId !== undefined && collection === undefined);
+  }
 
   function resolveCapabilities(
     inspected: ServiceInspection,
     collection: Collection["search_capabilities"],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    state?: SelectionState
   ): Promise<SearchCapabilityCatalog> {
-    return resolveSearchCapabilities({
-      inspection: inspected,
-      collection,
-      ...(signal === undefined ? {} : { signal }),
-      async loadPage(kind, href, pageSignal) {
-        const url = resolveContinuation(href, inspected.serviceOrigin);
-        const parser = kind === "filters" ? parseAgentFilterPage : parseAgentSortPage;
-        return parser(
-          await requestOdpValue(
-            transport,
-            url,
-            requestInit("GET", pageSignal),
-            options.acceptLanguage,
-            catalogCache,
-            cacheContext,
-            kind === "filters" ? "filter-definitions" : "sort-definitions",
-            fallbacks.searchDefinitionMs,
-            parser
-          )
-        );
-      }
-    });
+    return resolveSearchCapabilities(
+      {
+        inspection: inspected,
+        collection,
+        ...(signal === undefined ? {} : { signal }),
+        async loadPage(kind, href, pageSignal) {
+          const url = resolveContinuation(href, inspected.serviceOrigin);
+          const parser = kind === "filters" ? parseAgentFilterPage : parseAgentSortPage;
+          return parser(
+            await requestOdpValue(
+              transport,
+              url,
+              requestInit("GET", pageSignal),
+              options.acceptLanguage,
+              catalogCache,
+              cacheContext,
+              kind === "filters" ? "filter-definitions" : "sort-definitions",
+              fallbacks.searchDefinitionMs,
+              parser
+            )
+          );
+        }
+      },
+      state
+    );
   }
 }
 
@@ -759,6 +809,11 @@ async function* collectionPages<Item>(
 
 async function* offeringPages<Item>(
   inspect: (signal?: AbortSignal) => Promise<ServiceInspection>,
+  checkSelection: (
+    inspection: ServiceInspection,
+    body: OfferingSearchRequest,
+    signal?: AbortSignal
+  ) => Promise<void>,
   transport: OdpTransport,
   operation: "list-offerings" | "list-collection-offerings" | "search-offerings",
   request: OfferingListOptions | OfferingSearchOptions,
@@ -774,6 +829,7 @@ async function* offeringPages<Item>(
   const inspection = await inspect(request.signal);
   const inspected =
     continuation === undefined ? requireOperation(inspection, operation) : inspection;
+  if (continuation === undefined && body) await checkSelection(inspected, body, request.signal);
   const url =
     continuation === undefined
       ? buildOdpOperationUrl(
