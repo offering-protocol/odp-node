@@ -1,5 +1,23 @@
 # @offering-protocol/agent
 
+## 0.7.0
+
+### Minor Changes
+
+- [#82](https://github.com/offering-protocol/odp-node/pull/82) [`71dd4fd`](https://github.com/offering-protocol/odp-node/commit/71dd4fd9312dfa93ff8927e4765eacfebb66ff69) Thanks [@nkavian](https://github.com/nkavian)! - Validate initial Offering search refinements against effective filter definitions. Return
+  accepted groups alongside filter-specific diagnostics in detailed and grouped searches.
+
+- [#81](https://github.com/offering-protocol/odp-node/pull/81) [`5dfb311`](https://github.com/offering-protocol/odp-node/commit/5dfb31131d4406f28a491382c392eb5bde6e438a) Thanks [@nkavian](https://github.com/nkavian)! - Validate Offering search constraints against advertised Service and Collection capabilities.
+  Bound automatic read retries for HTTP 429 and 503 and expose caller controls for disabling retries
+  and shortening the waiting budget.
+
+### Patch Changes
+
+- [#79](https://github.com/offering-protocol/odp-node/pull/79) [`bf00e91`](https://github.com/offering-protocol/odp-node/commit/bf00e9158567e24d2d790d8cc645d397714697b0) Thanks [@nkavian](https://github.com/nkavian)! - Retain validated Offerings and initial refinement counts when a Service continuation fails.
+  Grouped discovery emits the retained result followed by an issue for that Service.
+- Updated dependencies [[`5dfb311`](https://github.com/offering-protocol/odp-node/commit/5dfb31131d4406f28a491382c392eb5bde6e438a)]:
+  - @offering-protocol/directory@0.6.0
+
 ## 0.6.0
 
 ### Minor Changes
