@@ -129,7 +129,10 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent
       for (const result of results) {
         const settled = await result;
         if (!settled.ok) throw settled.error;
-        yield settled.value;
+        for (const event of settled.value) {
+          signal.throwIfAborted();
+          yield event;
+        }
       }
     } finally {
       controller.abort();
@@ -141,7 +144,10 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent
     request: NonNullable<FederatedOfferingSearchRequest["offerings"]>,
     maxItems: number,
     signal?: AbortSignal
-  ): Promise<ServiceOfferingResult> {
+  ): Promise<ServiceOfferingResult[]> {
+    const items: TerseOffering[] = [];
+    const result: ServiceOfferingResult = { type: "result", service, items, refinements: [] };
+    let receivedPage = false;
     try {
       const client = await createServiceClient(service);
       const options = {
@@ -151,21 +157,22 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent
         ...(signal === undefined ? {} : { signal })
       };
       const sequence = sequenceFor(client, options);
-      const items: TerseOffering[] = [];
-      let refinements: RefinementGroup[] | undefined;
       for await (const page of sequence.pages) {
-        refinements ??= page.refinements ?? [];
+        if (!receivedPage) {
+          result.refinements = page.refinements ?? [];
+          receivedPage = true;
+        }
         items.push(...page.items.slice(0, maxItems - items.length));
         if (items.length === maxItems) break;
       }
-      return { type: "result", service, items, refinements: refinements ?? [] };
+      return [result];
     } catch (cause) {
       // Only an actual abort ends the traversal. Testing `signal.aborted` alone reported any
       // failure that merely coincided with an abort as an AbortError and discarded its cause.
       if (isAbortError(cause)) throw cause;
       if (signal?.aborted === true)
         throw signal.reason ?? new DOMException("The operation was aborted", "AbortError");
-      return {
+      const failure: FederatedIssueEvent = {
         type: "issue",
         service,
         issue: {
@@ -173,6 +180,7 @@ export function createOdpAgent(options: OdpAgentOptions = {}): OdpDiscoveryAgent
           cause
         }
       };
+      return receivedPage ? [result, failure] : [failure];
     }
   }
 }
