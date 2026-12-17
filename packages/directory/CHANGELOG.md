@@ -1,5 +1,13 @@
 # @offering-protocol/directory
 
+## 0.6.0
+
+### Minor Changes
+
+- [#81](https://github.com/offering-protocol/odp-node/pull/81) [`5dfb311`](https://github.com/offering-protocol/odp-node/commit/5dfb31131d4406f28a491382c392eb5bde6e438a) Thanks [@nkavian](https://github.com/nkavian)! - Validate Offering search constraints against advertised Service and Collection capabilities.
+  Bound automatic read retries for HTTP 429 and 503 and expose caller controls for disabling retries
+  and shortening the waiting budget.
+
 ## 0.5.0
 
 ### Minor Changes
